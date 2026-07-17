@@ -1,0 +1,249 @@
+{% extends "base.html" %}
+
+{% block title %}Карточка {{ distribution.distr_no|default:distribution.raw_distr_no }}{% endblock %}
+{% block page_title %}Карточка клиента{% endblock %}
+
+{% block content %}
+<section class="card panel detail-hero">
+    <div>
+        <h1>{{ distribution.client_title|default:"Без названия" }}</h1>
+        <div class="detail-meta">
+            <span class="status-badge {{ status.color }}"><span class="status-dot"></span>{{ status.label }}</span>
+            <span class="chip">Distr no.: {{ distribution.distr_no|default:distribution.raw_distr_no|default:"-" }}</span>
+            <span class="chip">Дней: {{ status.days_without_update|default:"-" }}</span>
+            <span class="chip">Куратор: {{ distribution.curator_name|default:distribution.curator_code|default:"-" }}</span>
+        </div>
+    </div>
+    <a class="button" href="{% url 'distribution_edit' distribution.pk %}">Редактировать</a>
+</section>
+
+<div class="detail-grid">
+    <section class="panel">
+        <h2 style="margin-top: 0;">Последнее обновление</h2>
+        <table class="definition-table">
+            <tr><th>Дата и время</th><td class="nowrap">{{ status.last_update_at|date:"d.m.Y H:i"|default:"-" }}</td></tr>
+            <tr><th>Дней без обновления</th><td>{{ status.days_without_update|default:"-" }}</td></tr>
+            <tr><th>Способ</th><td>
+                {% if status.last_kind == "I" %}<span class="kind-badge">I — интернет-пополнение</span>{% endif %}
+                {% if status.last_kind == "P" %}<span class="kind-badge">P — классическое/массовое пополнение</span>{% endif %}
+                {% if status.last_kind == "R" %}<span class="kind-badge">R — замена информационного банка</span>{% endif %}
+                {% if not status.last_kind %}-{% endif %}
+            </td></tr>
+        </table>
+    </section>
+
+    <section class="panel">
+        <h2 style="margin-top: 0;">Состояние информационного банка</h2>
+        {% if latest_snapshot %}
+            <table class="definition-table">
+                <tr><th>Документов</th><td>{{ latest_snapshot.n_cat }}</td></tr>
+                <tr><th>Соответствие эталону</th><td>{{ latest_snapshot.compliance }}</td></tr>
+                <tr><th>Состояние ИБ</th><td>{{ bank_status_label }}</td></tr>
+                <tr><th>Нарушения</th><td>{{ latest_snapshot.violations|default:"-" }}</td></tr>
+            </table>
+        {% else %}
+            <p class="muted">XML пока не загружался.</p>
+        {% endif %}
+    </section>
+
+    <section class="panel">
+        <h2 style="margin-top: 0;">Контакты</h2>
+        <table class="definition-table contacts-table">
+            <tr><th>Телефон</th><td>
+                {% if phone_items %}
+                    <div class="contact-list">
+                        {% for phone in phone_items %}<span class="contact-item">{{ phone }}</span>{% endfor %}
+                    </div>
+                {% else %}-{% endif %}
+            </td></tr>
+            <tr><th>Контакт</th><td class="contact-item">{{ distribution.contact_name|default:"-" }}</td></tr>
+            <tr><th>E-mail</th><td>
+                {% if email_items %}
+                    <div class="contact-list">
+                        {% for item in email_items %}
+                            {% if item.is_email %}
+                                <a class="contact-item" href="mailto:{{ item.value }}">{{ item.value }}</a>
+                            {% else %}
+                                <span class="contact-item">{{ item.value }}</span>
+                            {% endif %}
+                        {% endfor %}
+                    </div>
+                {% else %}-{% endif %}
+            </td></tr>
+            <tr><th>Срок оплаты</th><td class="nowrap">{{ distribution.payed_till|date:"d.m.Y"|default:"-" }}</td></tr>
+        </table>
+    </section>
+
+    <section class="panel regularity-card">
+        <h2 style="margin-top: 0;">Регулярность обновлений</h2>
+        <div class="regularity-summary">
+            <span class="regularity-badge {{ regularity.classification }}">{{ regularity.label }}</span>
+        </div>
+        <table class="definition-table">
+            <tr><th>Период анализа</th><td>{{ regularity.analysis_days }} дней</td></tr>
+            <tr><th>Учтенных дат</th><td>{{ regularity.unique_update_dates }}</td></tr>
+            <tr><th>Средний интервал</th><td>{{ regularity.average_interval_display }}</td></tr>
+            <tr><th>Максимальный перерыв</th><td>{{ regularity.max_interval_display }}</td></tr>
+            <tr><th>Превышений нормы</th><td>{{ regularity.exceedance_count }}</td></tr>
+        </table>
+        <div class="regularity-explanation">{{ regularity.explanation }}</div>
+    </section>
+
+    <section class="panel wide">
+        <h2 style="margin-top: 0;">Количество документов после обновления</h2>
+        {{ event_chart|json_script:"event-chart-data" }}
+        <div class="chart-panel"><canvas id="eventChart"></canvas></div>
+    </section>
+
+    <section class="panel">
+        <h2 style="margin-top: 0;">Технические данные</h2>
+        <table class="definition-table">
+            <tr><th>Исходный Distr no.</th><td>{{ distribution.raw_distr_no|default:"-" }}</td></tr>
+            <tr><th>Distr no. из Excel</th><td>{{ distribution.excel_distr_no|default:"-" }}</td></tr>
+            <tr><th>Ручной Distr no.</th><td>{{ distribution.manual_distr_no|default:"-" }}</td></tr>
+            <tr><th>Дистрибутив без клиента</th><td>{% if distribution.is_placeholder %}Да{% else %}Нет{% endif %}</td></tr>
+            <tr><th>Состояние записи</th><td>{{ distribution.get_state_display }}</td></tr>
+        </table>
+    </section>
+</div>
+
+<h2>История обновлений</h2>
+<div class="table-shell">
+    <table>
+        <tr><th>Дата</th><th>Время</th><th>Системная дата</th><th>Документов</th><th>Способ</th><th>Комплект</th></tr>
+        {% for event in events %}
+            <tr>
+                <td class="nowrap">{{ event.event_date|date:"d.m.Y" }}</td>
+                <td class="nowrap">{{ event.event_time|time:"H:i" }}</td>
+                <td class="nowrap">{{ event.sysdate|date:"d.m.Y"|default:"-" }}</td>
+                <td class="nowrap">{{ event.docs }}</td>
+                <td class="nowrap">
+                    {% if event.kind == "I" %}<span class="kind-badge">I — интернет-пополнение</span>{% endif %}
+                    {% if event.kind == "P" %}<span class="kind-badge">P — классическое/массовое пополнение</span>{% endif %}
+                    {% if event.kind == "R" %}<span class="kind-badge">R — замена информационного банка</span>{% endif %}
+                </td>
+                <td>{{ event.complect }}</td>
+            </tr>
+        {% empty %}
+            <tr><td colspan="6">Нет событий</td></tr>
+        {% endfor %}
+    </table>
+</div>
+
+<h2>Импорты XML</h2>
+<div class="table-shell">
+    <table>
+        <tr><th>Файл</th><th>Дата импорта</th><th>Статус</th></tr>
+        {% for item in xml_imports %}
+            <tr><td>{{ item.source_filename }}</td><td class="nowrap">{{ item.imported_at|date:"d.m.Y H:i" }}</td><td>{{ item.get_match_status_display }}</td></tr>
+        {% empty %}
+            <tr><td colspan="3">Нет импортов</td></tr>
+        {% endfor %}
+    </table>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script>
+const eventChartData = JSON.parse(document.getElementById("event-chart-data").textContent);
+function compactDateLabels(items) {
+    const step = Math.max(1, Math.ceil(items.length / 8));
+    const dateCounts = items.reduce((acc, item) => {
+        acc[item.date_label] = (acc[item.date_label] || 0) + 1;
+        return acc;
+    }, {});
+    return items.map((item, index) => {
+        if (index % step !== 0 && index !== items.length - 1) return "";
+        if (dateCounts[item.date_label] > 1 && item.time_label) {
+            return `${item.date_label} ${item.time_label}`;
+        }
+        return item.date_label;
+    });
+}
+function drawFallbackLine(canvas, items) {
+    const ctx = canvas.getContext("2d");
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = rect.width * dpr;
+    canvas.height = 300 * dpr;
+    ctx.scale(dpr, dpr);
+    const width = rect.width;
+    const height = 300;
+    const pad = 46;
+    const values = items.map(item => item.docs);
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    ctx.clearRect(0, 0, width, height);
+    ctx.strokeStyle = "#EEF2F7";
+    ctx.beginPath();
+    ctx.moveTo(pad, 20);
+    ctx.lineTo(pad, height - pad);
+    ctx.lineTo(width - 16, height - pad);
+    ctx.stroke();
+    ctx.fillStyle = "#667085";
+    ctx.font = "12px Arial, Helvetica, sans-serif";
+    ctx.fillText("Документов", 8, 18);
+    ctx.fillText("Дата обновления", width - 120, height - 10);
+    ctx.strokeStyle = "#1D4ED8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    values.forEach((value, index) => {
+        const x = pad + (values.length === 1 ? 0 : index * (width - pad - 24) / (values.length - 1));
+        const y = height - pad - ((value - min) / Math.max(max - min, 1)) * (height - pad - 30);
+        if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+}
+if (eventChartData.length) {
+    const canvas = document.getElementById("eventChart");
+    if (window.Chart) {
+        new Chart(canvas, {
+            type: "line",
+            data: {
+                labels: compactDateLabels(eventChartData),
+                datasets: [{
+                    data: eventChartData.map(item => item.docs),
+                    borderColor: "#1D4ED8",
+                    backgroundColor: "rgba(29,78,216,.08)",
+                    pointRadius: 3,
+                    tension: 0.25,
+                    fill: true
+                }]
+            },
+            options: {
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            title: items => {
+                                const row = eventChartData[items[0].dataIndex];
+                                return row.time_label ? `${row.date_label} ${row.time_label}` : row.date_label;
+                            },
+                            label: item => {
+                                const row = eventChartData[item.dataIndex];
+                                return [`Документов: ${row.docs}`, `Способ: ${row.kind} — ${row.kind_label}`];
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        grid: { color: "#EEF2F7" },
+                        ticks: { font: { family: "Arial, Helvetica, sans-serif", weight: "400" } },
+                        title: { display: true, text: "Дата обновления", font: { family: "Arial, Helvetica, sans-serif", weight: "400" } }
+                    },
+                    y: {
+                        grid: { color: "#EEF2F7" },
+                        ticks: { font: { family: "Arial, Helvetica, sans-serif", weight: "400" } },
+                        title: { display: true, text: "Документов", font: { family: "Arial, Helvetica, sans-serif", weight: "400" } },
+                        beginAtZero: false
+                    }
+                }
+            }
+        });
+    } else {
+        drawFallbackLine(canvas, eventChartData);
+    }
+}
+</script>
+{% endblock %}

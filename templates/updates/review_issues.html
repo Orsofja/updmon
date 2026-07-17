@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}Требует проверки{% endblock %}
+{% block page_title %}Контроль качества данных{% endblock %}
+
+{% block content %}
+<h1>Требует проверки</h1>
+<p class="page-subtitle">Актуальные клиентские записи, которые требуют ручной проверки или исправления.</p>
+
+<section class="metrics-grid">
+    <div class="metric"><span class="muted">Не указан Distr no.</span><strong>{{ counts.missing_distr_no }}</strong></div>
+    <div class="metric"><span class="muted">Некорректный Distr no.</span><strong>{{ counts.invalid_distr_no }}</strong></div>
+    <div class="metric"><span class="muted">Дубликаты Distr no.</span><strong>{{ counts.duplicate_distr_no }}</strong><div class="technical-note">клиентские записи</div></div>
+    <div class="metric"><span class="muted">Неизвестный куратор</span><strong>{{ counts.unknown_curator }}</strong></div>
+</section>
+
+<nav class="tabs">
+    {% for tab in tabs %}
+        <a class="tab {% if selected_type == tab.key %}is-active{% endif %}" href="{% url 'review_issues' %}{% if tab.key %}?type={{ tab.key }}{% endif %}">{{ tab.label }} · {{ tab.count }}{% if tab.key == "duplicate_distr_no" %} записи{% endif %}</a>
+    {% endfor %}
+</nav>
+
+<div class="table-shell">
+    <table>
+        <tr><th>Проблема</th><th>Клиент</th><th>Номер</th><th>Объяснение</th><th>Действие</th></tr>
+        {% for item in page.object_list %}
+            <tr>
+                <td>
+                    <span class="problem-badge">{{ item.problem }}</span>
+                    <div class="technical-note">{{ item.source_ref }}</div>
+                </td>
+                <td><a class="table-link" href="{% url 'distribution_detail' item.distribution.pk %}">{{ item.distribution.client_title|default:"Без названия" }}</a></td>
+                <td class="nowrap">{{ item.distribution.distr_no|default:item.distribution.raw_distr_no|default:"-" }}</td>
+                <td>{{ item.description }}</td>
+                <td class="nowrap"><a class="button secondary compact" href="{% url 'distribution_edit' item.distribution.pk %}">Исправить</a></td>
+            </tr>
+        {% empty %}
+            <tr><td colspan="5">Нет записей для проверки</td></tr>
+        {% endfor %}
+    </table>
+</div>
+{% include "updates/partials/pager.html" %}
+{% endblock %}

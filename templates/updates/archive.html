@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block title %}Архив{% endblock %}
+{% block page_title %}Архив{% endblock %}
+
+{% block content %}
+<h1>Архив клиентов</h1>
+<p class="page-subtitle">Архивные записи не участвуют в текущей аналитике, но доступны для поиска и восстановления.</p>
+
+<form method="get" class="panel filters-panel archive-search">
+    <div class="filters">
+        <label>Поиск<br><input type="search" name="q" value="{{ q }}" placeholder="Клиент или Distr no."></label>
+        <div class="actions">
+            <button type="submit">Найти</button>
+            <a class="button secondary" href="{% url 'archive' %}">Сбросить</a>
+        </div>
+    </div>
+</form>
+
+{% if page.object_list %}
+    <div class="table-shell">
+        <table>
+            <tr><th>Клиент</th><th>Distr no.</th><th>Причина</th><th>Дата исчезновения</th><th>Архивирован</th><th>Действие</th></tr>
+            {% for distribution in page.object_list %}
+                <tr>
+                    <td><a class="table-link" href="{% url 'distribution_detail' distribution.pk %}">{{ distribution.client_title|default:"Без названия" }}</a></td>
+                    <td class="nowrap">{{ distribution.distr_no|default:distribution.raw_distr_no|default:"-" }}</td>
+                    <td>{% if distribution.is_placeholder %}Старый XML без найденного клиента{% else %}Нет в актуальном Excel более трех месяцев{% endif %}</td>
+                    <td class="nowrap">{{ distribution.disappeared_at|date:"d.m.Y"|default:"-" }}</td>
+                    <td class="nowrap">{{ distribution.archived_at|date:"d.m.Y H:i"|default:"-" }}</td>
+                    <td>
+                        <form method="post" action="{% url 'restore_archived' distribution.pk %}" onsubmit="return confirm('Восстановить запись из архива?');">
+                            {% csrf_token %}
+                            <button type="submit" class="secondary">Восстановить</button>
+                        </form>
+                    </td>
+                </tr>
+            {% endfor %}
+        </table>
+    </div>
+    {% include "updates/partials/pager.html" %}
+{% else %}
+    <div class="empty-state">
+        <strong>В архиве пока нет записей</strong>
+        <div>Здесь появятся клиенты, отсутствующие в актуальном Excel более трех месяцев, и старые XML без найденного клиента.</div>
+    </div>
+{% endif %}
+{% endblock %}

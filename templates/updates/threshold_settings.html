@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block title %}Пороги{% endblock %}
+{% block page_title %}Настройки{% endblock %}
+
+{% block content %}
+<h1>Настройки порогов</h1>
+<p class="page-subtitle">Пороговые значения используются для расчета цветового статуса, архивирования и исторической регулярности обновлений.</p>
+
+<form method="post" class="panel settings-form">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+
+    <section class="settings-group">
+        <h2>Цветовые статусы</h2>
+        <p class="muted">Красный/SOS начинается со следующего дня после оранжевого порога.</p>
+        <div class="field-grid">
+            {% for field in form %}
+                {% if field.name == "green_max_days" or field.name == "yellow_max_days" or field.name == "orange_max_days" %}
+                    <div>
+                        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+                        {{ field }}
+                        {% if field.help_text %}<div class="field-help">{{ field.help_text }}</div>{% endif %}
+                        {{ field.errors }}
+                    </div>
+                {% endif %}
+            {% endfor %}
+        </div>
+    </section>
+
+    <section class="settings-group">
+        <h2>Архивирование</h2>
+        <p class="muted">Автоматическое архивирование применяется к клиентам, отсутствующим в полном Excel более заданного срока, и к старым XML без найденного клиента.</p>
+        <div class="field-grid">
+            <div>
+                <label for="{{ form.archive_after_days.id_for_label }}">{{ form.archive_after_days.label }}</label>
+                {{ form.archive_after_days }}
+                {% if form.archive_after_days.help_text %}<div class="field-help">{{ form.archive_after_days.help_text }}</div>{% endif %}
+                {{ form.archive_after_days.errors }}
+            </div>
+        </div>
+    </section>
+
+    <section class="settings-group">
+        <h2>Историческая регулярность</h2>
+        <p class="muted">Эти настройки определяют, когда клиент считается исторически нерегулярно обновляющимся.</p>
+        <div class="field-grid">
+            <div>
+                <label for="{{ form.regularity_analysis_days.id_for_label }}">{{ form.regularity_analysis_days.label }}</label>
+                {{ form.regularity_analysis_days }}
+                {% if form.regularity_analysis_days.help_text %}<div class="field-help">{{ form.regularity_analysis_days.help_text }}</div>{% endif %}
+                {{ form.regularity_analysis_days.errors }}
+            </div>
+            <div>
+                <label for="{{ form.regularity_allowed_gap_days.id_for_label }}">{{ form.regularity_allowed_gap_days.label }}</label>
+                {{ form.regularity_allowed_gap_days }}
+                {% if form.regularity_allowed_gap_days.value %}
+                    <div class="field-help">Используется отдельное значение: {{ form.regularity_allowed_gap_days.value }} дней.</div>
+                {% else %}
+                    <div class="field-help">Отдельное значение не задано — используется зеленый порог: {{ form.green_max_days.value }} день.</div>
+                {% endif %}
+                {% if form.regularity_allowed_gap_days.help_text %}<div class="field-help">{{ form.regularity_allowed_gap_days.help_text }}</div>{% endif %}
+                {{ form.regularity_allowed_gap_days.errors }}
+            </div>
+            <div>
+                <label for="{{ form.regularity_exceedance_limit.id_for_label }}">{{ form.regularity_exceedance_limit.label }}</label>
+                {{ form.regularity_exceedance_limit }}
+                {% if form.regularity_exceedance_limit.help_text %}<div class="field-help">{{ form.regularity_exceedance_limit.help_text }}</div>{% endif %}
+                {{ form.regularity_exceedance_limit.errors }}
+            </div>
+        </div>
+    </section>
+
+    <div class="actions">
+        <button type="submit">Сохранить</button>
+    </div>
+</form>
+{% endblock %}

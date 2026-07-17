@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+
+{% block title %}Импорт Excel{% endblock %}
+{% block page_title %}Импорт Excel{% endblock %}
+
+{% block content %}
+<h1>Импорт клиентской таблицы</h1>
+<p class="page-subtitle">Загрузите полный список клиентов или частичное обновление данных.</p>
+<form method="post" enctype="multipart/form-data" class="panel" style="max-width: 720px;">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    {% for field in form %}
+        <p>
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {{ field.errors }}
+        </p>
+    {% endfor %}
+    <button type="submit">Загрузить Excel</button>
+</form>
+{% endblock %}

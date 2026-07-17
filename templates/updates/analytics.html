@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+
+{% block title %}Аналитика{% endblock %}
+{% block page_title %}Аналитика{% endblock %}
+
+{% block content %}
+<h1>Аналитика обновлений</h1>
+<p class="page-subtitle">Сводная статистика по регулярности, способам обновления, документам и кураторам.</p>
+
+<section class="metrics-grid">
+    <div class="metric"><span class="muted">Средний интервал</span><strong>{{ analytics.average_interval_display|default:"-" }}</strong><span class="muted">дней</span></div>
+    <div class="metric"><span class="muted">Максимальный интервал</span><strong>{{ analytics.max_interval|default:"-" }}</strong><span class="muted">дней</span></div>
+</section>
+
+{{ analytics.color_counts|json_script:"color-data" }}
+{{ analytics.monthly_updates|json_script:"month-data" }}
+{{ analytics.kind_stats|json_script:"kind-data" }}
+{{ analytics.docs_dynamics|json_script:"docs-data" }}
+
+<section class="grid" style="margin-top: var(--space-5);">
+    <div class="panel chart-panel"><canvas id="colorChart"></canvas></div>
+    <div class="panel chart-panel"><canvas id="monthChart"></canvas></div>
+    <div class="panel chart-panel"><canvas id="kindChart"></canvas></div>
+    <div class="panel chart-panel"><canvas id="docsChart"></canvas></div>
+</section>
+
+<h2>Статистика по кураторам</h2>
+<div class="table-shell">
+    <table>
+        <tr><th>Куратор</th><th>Актуально</th><th>Внимание</th><th>Требуется связаться</th><th>SOS</th><th>Нет данных</th></tr>
+        {% for curator, stats in analytics.curator_stats.items %}
+            <tr>
+                <td>{{ curator }}</td>
+                <td>{{ stats.green|default:0 }}</td>
+                <td>{{ stats.yellow|default:0 }}</td>
+                <td>{{ stats.orange|default:0 }}</td>
+                <td>{{ stats.red|default:0 }}</td>
+                <td>{{ stats.gray|default:0 }}</td>
+            </tr>
+        {% empty %}
+            <tr><td colspan="6">Нет данных</td></tr>
+        {% endfor %}
+    </table>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script>
+const colorData = JSON.parse(document.getElementById("color-data").textContent);
+const monthData = JSON.parse(document.getElementById("month-data").textContent);
+const kindData = JSON.parse(document.getElementById("kind-data").textContent);
+const docsData = JSON.parse(document.getElementById("docs-data").textContent);
+function drawFallback(canvas, labels, values, title, type = "bar") {
+    const ctx = canvas.getContext("2d");
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = rect.width;
+    canvas.height = 300;
+    const width = rect.width;
+    const height = 300;
+    const pad = 38;
+    const max = Math.max(...values, 1);
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = "#172033";
+    ctx.font = "14px Inter, Arial";
+    ctx.fillText(title, pad, 20);
+    ctx.strokeStyle = "#E2E8F0";
+    ctx.beginPath();
+    ctx.moveTo(pad, 36);
+    ctx.lineTo(pad, height - pad);
+    ctx.lineTo(width - 18, height - pad);
+    ctx.stroke();
+    ctx.fillStyle = "#1D4ED8";
+    ctx.strokeStyle = "#1D4ED8";
+    if (type === "line") {
+        ctx.beginPath();
+        values.forEach((value, index) => {
+            const x = pad + (values.length === 1 ? 0 : index * (width - pad - 24) / (values.length - 1));
+            const y = height - pad - (value / max) * (height - pad - 46);
+            if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+    } else {
+        const step = (width - pad - 24) / Math.max(values.length, 1);
+        const barWidth = Math.max(10, step - 10);
+        values.forEach((value, index) => {
+            const h = (value / max) * (height - pad - 46);
+            ctx.fillRect(pad + index * step, height - pad - h, barWidth, h);
+        });
+    }
+}
+if (window.Chart) {
+    new Chart(document.getElementById("colorChart"), { type: "doughnut", data: { labels: Object.keys(colorData), datasets: [{ data: Object.values(colorData) }] }, options: { maintainAspectRatio: false, plugins: { title: { display: true, text: "Распределение по статусам" } } } });
+    new Chart(document.getElementById("monthChart"), { type: "bar", data: { labels: Object.keys(monthData), datasets: [{ label: "Обновления", data: Object.values(monthData), backgroundColor: "#1D4ED8" }] }, options: { maintainAspectRatio: false, plugins: { title: { display: true, text: "Обновления по месяцам" } } } });
+    new Chart(document.getElementById("kindChart"), { type: "bar", data: { labels: Object.keys(kindData), datasets: [{ label: "События", data: Object.values(kindData), backgroundColor: "#168A5B" }] }, options: { maintainAspectRatio: false, plugins: { title: { display: true, text: "Статистика по I/P/R" } } } });
+    new Chart(document.getElementById("docsChart"), { type: "line", data: { labels: docsData.map(item => item.date), datasets: [{ label: "Документов", data: docsData.map(item => item.docs), borderColor: "#1D4ED8", tension: .25 }] }, options: { maintainAspectRatio: false, plugins: { title: { display: true, text: "Динамика документов" } } } });
+} else {
+    drawFallback(document.getElementById("colorChart"), Object.keys(colorData), Object.values(colorData), "Распределение по статусам");
+    drawFallback(document.getElementById("monthChart"), Object.keys(monthData), Object.values(monthData), "Обновления по месяцам");
+    drawFallback(document.getElementById("kindChart"), Object.keys(kindData), Object.values(kindData), "Статистика по I/P/R");
+    drawFallback(document.getElementById("docsChart"), docsData.map(item => item.date), docsData.map(item => item.docs), "Динамика документов", "line");
+}
+</script>
+{% endblock %}

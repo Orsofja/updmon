@@ -1,0 +1,63 @@
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# Runtime and collected assets
+staticfiles/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local databases and backups
+backups/
+backup/
+db_backups/
+database_backups/
+*.dump
+*.backup
+*.bak
+*.sql
+*.sql.gz
+
+# Acceptance and real client source data
+data/acceptance/
+real-data/
+client-data/
+*.xls
+*.xlsx
+*.xml
+*.XML
+!updates/tests/fixtures/
+!updates/tests/fixtures/**
+!updates/tests/fixtures/**/*.xls
+!updates/tests/fixtures/**/*.xlsx
+!updates/tests/fixtures/**/*.xml
+!updates/tests/fixtures/**/*.XML
+!tests/fixtures/
+!tests/fixtures/**
+!tests/fixtures/**/*.xls
+!tests/fixtures/**/*.xlsx
+!tests/fixtures/**/*.xml
+!tests/fixtures/**/*.XML
+
+# Generated acceptance exports and database dumps
+docs/backups/
+docs/backups/*.dump
+docs/phase_7_5d_exports/
+docs/phase_7_5d_exports/*.xlsx
+
+# Generated screenshots/HTML may contain real acceptance client data
+docs/phase_*_screenshots/
+docs/phase_*_screenshots/**
+docs/phase_7_7a_screenshots/
+docs/phase_7_7a_screenshots/**
+
+# Local OS/editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

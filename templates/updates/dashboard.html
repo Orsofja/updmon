@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+
+{% block title %}Дашборд{% endblock %}
+{% block page_title %}Обзор{% endblock %}
+
+{% block content %}
+<h1>Монитор обновлений клиентов</h1>
+<p class="page-subtitle">Контроль регулярности обновлений и состояния информационных банков.</p>
+
+<section class="panel" style="margin-bottom: var(--space-5);">
+    <div class="grid">
+        <div>
+            <div class="muted">Последний импорт Excel</div>
+            <strong>{{ dashboard.last_excel_import.started_at|date:"d.m.Y H:i"|default:"Не выполнялся" }}</strong>
+        </div>
+        <div>
+            <div class="muted">Последний импорт XML</div>
+            <strong>{{ dashboard.last_xml_import.started_at|date:"d.m.Y H:i"|default:"Не выполнялся" }}</strong>
+        </div>
+        <div>
+            <div class="muted">Дашборд рассчитан</div>
+            <strong>{{ dashboard.updated_at|date:"d.m.Y H:i" }}</strong>
+        </div>
+        <div>
+            <div class="muted">Текущие клиентские записи</div>
+            <strong>{{ dashboard.total_current }}</strong>
+        </div>
+    </div>
+</section>
+
+<div class="section-title">
+    <div>
+        <h2>Требуют внимания сегодня</h2>
+        <p class="page-subtitle">Клиенты с красным/SOS и оранжевым статусом, отсортированные по срочности.</p>
+    </div>
+    <a class="button secondary" href="{{ dashboard.attention_table_url }}">Открыть полную выборку</a>
+</div>
+<section class="panel">
+    <form method="get" class="actions" style="margin-bottom: var(--space-4);">
+        <label style="min-width: 220px;">Куратор<br>
+            <select name="attention_curator">
+                <option value="">Все</option>
+                {% for curator in curators %}
+                    <option value="{{ curator.curator_code }}" {% if dashboard.attention_curator == curator.curator_code %}selected{% endif %}>{{ curator.curator_name|default:curator.curator_code }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <button type="submit">Показать</button>
+        <a class="button secondary" href="{% url 'dashboard' %}">Сбросить</a>
+    </form>
+    {% if dashboard.attention_queue %}
+        <div class="table-shell">
+            <table class="operational-table">
+                <tr>
+                    <th>Приоритет</th>
+                    <th>Клиент</th>
+                    <th>Distr no.</th>
+                    <th>Последняя дата обновления</th>
+                    <th>Дней без обновления</th>
+                    <th>Куратор</th>
+                    <th>Действие</th>
+                </tr>
+                {% for row in dashboard.attention_queue %}
+                    <tr>
+                        <td class="nowrap"><span class="status-badge {{ row.status.color }}"><span class="status-dot"></span>{{ row.priority }}</span></td>
+                        <td><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
+                        <td class="nowrap">{{ row.distribution.distr_no|default:"-" }}</td>
+                        <td class="nowrap">{{ row.status.last_update_at|date:"d.m.Y H:i"|default:"-" }}</td>
+                        <td class="nowrap">{{ row.status.days_without_update|default:"-" }}</td>
+                        <td class="nowrap">{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
+                        <td class="nowrap"><a class="button secondary compact" href="{% url 'distribution_detail' row.distribution.pk %}">Открыть</a></td>
+                    </tr>
+                {% endfor %}
+            </table>
+        </div>
+    {% else %}
+        <div class="empty-state compact">
+            <strong>Сейчас нет клиентов с красным или оранжевым статусом.</strong>
+            <div>Клиенты, требующие срочного внимания, появятся здесь автоматически.</div>
+        </div>
+    {% endif %}
+</section>
+
+<div class="section-title">
+    <div>
+        <h2>Нерегулярно обновляются</h2>
+        <p class="page-subtitle">Клиенты, у которых за анализируемый период неоднократно возникал перерыв больше установленной нормы.</p>
+    </div>
+    <a class="button secondary" href="{{ dashboard.irregular_table_url }}">Открыть полную выборку</a>
+</div>
+<section class="panel">
+    <p class="muted" style="margin-top: 0;">Период анализа: {{ dashboard.regularity_settings.analysis_days }} дней. Норма перерыва: {{ dashboard.regularity_settings.allowed_gap_days }} дней. Порог: {{ dashboard.regularity_settings.exceedance_limit }} превышения.</p>
+    {% if dashboard.irregular_rows %}
+        <div class="table-shell">
+            <table class="operational-table">
+                <tr>
+                    <th class="client-cell">Клиент</th>
+                    <th class="distr-col">Distr no.</th>
+                    <th>Куратор</th>
+                    <th>Текущий статус</th>
+                    <th>Средний интервал</th>
+                    <th>Максимальный перерыв</th>
+                    <th>Превышений</th>
+                    <th>Действие</th>
+                </tr>
+                {% for row in dashboard.irregular_rows %}
+                    <tr>
+                        <td class="client-cell"><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
+                        <td class="nowrap">{{ row.distribution.distr_no|default:"-" }}</td>
+                        <td class="nowrap">{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
+                        <td class="nowrap"><span class="status-badge {{ row.status.color }}"><span class="status-dot"></span>{{ row.status.label }}</span></td>
+                        <td class="nowrap">{{ row.regularity.average_interval_display }}</td>
+                        <td class="nowrap">{{ row.regularity.max_interval_display }}</td>
+                        <td class="nowrap">{{ row.regularity.exceedance_count }}</td>
+                        <td class="nowrap"><a class="button secondary compact" href="{% url 'distribution_detail' row.distribution.pk %}">Открыть</a></td>
+                    </tr>
+                {% endfor %}
+            </table>
+        </div>
+    {% else %}
+        <div class="empty-state compact">
+            <strong>Нет клиентов с признаками нерегулярного обновления</strong>
+            <div>По текущим настройкам за анализируемый период повторяющихся превышений нормы не найдено.</div>
+        </div>
+    {% endif %}
+</section>
+
+<div class="section-title">
+    <div>
+        <h2>Регулярность обновлений</h2>
+        <p class="page-subtitle">Цветовой статус рассчитывается по последней корректной дате обновления.</p>
+    </div>
+</div>
+<section class="regularity-grid">
+    {% for card in dashboard.regularity_cards %}
+        <a class="card status-card {{ card.color }}" href="{{ card.href }}">
+            <div class="status-card-header">
+                <span class="status-card-title"><span class="status-dot"></span>{{ card.title }}</span>
+                <span class="status-badge {{ card.color }}">{{ card.percent }}</span>
+            </div>
+            <div class="status-count">{{ card.count }}</div>
+            <div class="status-meta"><span>{{ card.interval }}</span></div>
+            <p class="muted" style="margin: 0;">{{ card.description }}</p>
+        </a>
+    {% endfor %}
+</section>
+<p class="muted">Проценты рассчитаны от текущих неархивных клиентских записей. Архив в статистику не включается.</p>
+
+<h2>Качество данных</h2>
+<section class="metrics-grid">
+    {% for card in dashboard.quality_cards %}
+        <a class="metric" href="{{ card.href }}">
+            <span class="muted">{{ card.title }}</span>
+            <strong>{{ card.count }}</strong>
+        </a>
+    {% endfor %}
+</section>
+
+<h2>Быстрые действия</h2>
+<section class="quick-actions">
+    <a class="button" href="{% url 'excel_import' %}">Импортировать Excel</a>
+    <a class="button" href="{% url 'xml_import' %}">Импортировать XML</a>
+    <a class="button secondary" href="{% url 'review_issues' %}">Открыть проблемные записи</a>
+</section>
+{% endblock %}

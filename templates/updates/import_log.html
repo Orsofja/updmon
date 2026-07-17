@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+
+{% block title %}Журнал импортов{% endblock %}
+{% block page_title %}Журнал импортов{% endblock %}
+
+{% block content %}
+<h1>Журнал импортов</h1>
+<p class="page-subtitle">История загрузок Excel и XML с количеством обработанных элементов, предупреждений и ошибок.</p>
+<div class="table-shell">
+    <table>
+        <tr><th>Дата</th><th>Тип</th><th>Статус</th><th>Источник</th><th>Всего</th><th>Успешно</th><th>Предупреждения</th><th>Ошибки</th></tr>
+        {% for batch in page.object_list %}
+            <tr>
+                <td class="nowrap">{{ batch.started_at|date:"d.m.Y H:i" }}</td>
+                <td>{{ batch.get_import_type_display }}</td>
+                <td>{{ batch.get_status_display }}</td>
+                <td>{{ batch.source_name }}</td>
+                <td class="nowrap">{{ batch.total_items }}</td>
+                <td class="nowrap">{{ batch.success_items }}</td>
+                <td class="nowrap">{{ batch.warning_items }}</td>
+                <td class="nowrap">{{ batch.error_items }}</td>
+            </tr>
+        {% empty %}
+            <tr><td colspan="8">Журнал пуст</td></tr>
+        {% endfor %}
+    </table>
+</div>
+{% include "updates/partials/pager.html" %}
+{% endblock %}

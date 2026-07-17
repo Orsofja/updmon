@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+
+{% block title %}Дистрибутивы{% endblock %}
+{% block page_title %}Дистрибутивы{% endblock %}
+
+{% block content %}
+<div class="section-title" style="margin-top: 0;">
+    <div>
+        <h1>Единая таблица дистрибутивов</h1>
+        <p class="page-subtitle">Найдено записей: {{ total_found }}</p>
+    </div>
+    <a class="button" href="{% url 'distribution_create' %}">Добавить запись</a>
+</div>
+
+<section class="panel filters-panel">
+    <form method="get">
+        <div class="filters">
+            <label>Поиск<br><input type="search" name="q" value="{{ filters.q }}" placeholder="Клиент, номер, e-mail, контакт"></label>
+            <label>Цвет<br>
+                <select name="color">
+                    <option value="">Все</option>
+                    <option value="green" {% if filters.color == "green" %}selected{% endif %}>Актуально</option>
+                    <option value="yellow" {% if filters.color == "yellow" %}selected{% endif %}>Внимание</option>
+                    <option value="orange" {% if filters.color == "orange" %}selected{% endif %}>Требуется связаться</option>
+                    <option value="red" {% if filters.color == "red" %}selected{% endif %}>SOS</option>
+                    <option value="gray" {% if filters.color == "gray" %}selected{% endif %}>Нет данных</option>
+                </select>
+            </label>
+            <label>Куратор<br>
+                <select name="curator">
+                    <option value="">Все</option>
+                    {% for curator in curators %}
+                        <option value="{{ curator.curator_code }}" {% if filters.curator == curator.curator_code %}selected{% endif %}>{{ curator.curator_name|default:curator.curator_code }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label>Способ последнего обновления <span title="Фильтр проверяет только последнее событие, а не всю историю.">ⓘ</span><br>
+                <select name="kind">
+                    <option value="">Все</option>
+                    <option value="I" {% if filters.kind == "I" %}selected{% endif %}>I — интернет</option>
+                    <option value="P" {% if filters.kind == "P" %}selected{% endif %}>P — классическое/массовое</option>
+                    <option value="R" {% if filters.kind == "R" %}selected{% endif %}>R — замена ИБ</option>
+                </select>
+            </label>
+            <label>Состояние ИБ<br>
+                <select name="bank">
+                    <option value="">Все</option>
+                    <option value="ok" {% if filters.bank == "ok" %}selected{% endif %}>Норма</option>
+                    <option value="warning" {% if filters.bank == "warning" %}selected{% endif %}>Есть нарушения</option>
+                    <option value="no_data" {% if filters.bank == "no_data" %}selected{% endif %}>Нет данных</option>
+                </select>
+            </label>
+            <label>XML<br>
+                <select name="xml">
+                    <option value="">Все</option>
+                    <option value="yes" {% if filters.xml == "yes" %}selected{% endif %}>Есть</option>
+                    <option value="no" {% if filters.xml == "no" %}selected{% endif %}>Нет</option>
+                </select>
+            </label>
+            <label>Срок оплаты<br>
+                <select name="payed">
+                    <option value="">Все</option>
+                    <option value="overdue" {% if filters.payed == "overdue" %}selected{% endif %}>Просрочен</option>
+                    <option value="soon" {% if filters.payed == "soon" %}selected{% endif %}>Ближайшие 30 дней</option>
+                </select>
+            </label>
+            <label>Регулярность обновлений<br>
+                <select name="regularity">
+                    <option value="">Все</option>
+                    <option value="regular" {% if filters.regularity == "regular" %}selected{% endif %}>Регулярно</option>
+                    <option value="irregular" {% if filters.regularity == "irregular" %}selected{% endif %}>Нерегулярно</option>
+                    <option value="insufficient_history" {% if filters.regularity == "insufficient_history" %}selected{% endif %}>Недостаточно истории</option>
+                </select>
+            </label>
+            <label>Сортировка<br>
+                <select name="sort">
+                    <option value="client" {% if filters.sort == "client" %}selected{% endif %}>Клиент</option>
+                    <option value="distr" {% if filters.sort == "distr" %}selected{% endif %}>Distr no.</option>
+                    <option value="-last_update" {% if filters.sort == "-last_update" %}selected{% endif %}>Последнее обновление</option>
+                    <option value="-days" {% if filters.sort == "-days" %}selected{% endif %}>Дней без обновления</option>
+                    <option value="payed" {% if filters.sort == "payed" %}selected{% endif %}>Срок оплаты</option>
+                </select>
+            </label>
+        </div>
+        {% if active_filter_chips %}
+            <div class="chips">
+                {% for chip in active_filter_chips %}
+                    <span class="chip">{{ chip.label }}: {{ chip.value }} <a href="{% url 'distribution_list' %}{% if chip.remove_query %}?{{ chip.remove_query }}{% endif %}" aria-label="Удалить фильтр">×</a></span>
+                {% endfor %}
+            </div>
+        {% endif %}
+        <div class="actions" style="margin-top: var(--space-4);">
+            <button type="submit">Применить фильтры</button>
+            <a class="button secondary" href="{% url 'distribution_list' %}">Сбросить</a>
+            <a class="button secondary" href="{% url 'export_distributions' %}?{{ request.GET.urlencode }}">Экспортировать XLSX</a>
+        </div>
+    </form>
+</section>
+
+<div class="table-shell distribution-table-shell">
+    <table>
+        <thead>
+            <tr>
+                <th class="col-status">Статус</th>
+                <th class="col-client">Клиент</th>
+                <th class="col-distr">Distr no.</th>
+                <th class="col-short">Куратор</th>
+                <th class="col-date">Последнее обновление</th>
+                <th class="col-short">Дней без обновления</th>
+                <th class="col-wide">Последний способ</th>
+                <th class="col-short">Документов</th>
+                <th class="col-wide">Соответствие эталону</th>
+                <th class="col-wide">Состояние ИБ</th>
+                <th class="col-date">Срок оплаты</th>
+                <th class="col-short">Состояние</th>
+                <th class="col-date">Последний XML</th>
+                <th class="col-wide">Регулярность</th>
+                <th class="col-short">Средний интервал</th>
+                <th class="col-short">Макс. перерыв</th>
+                <th class="col-short">Превышений</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in page.object_list %}
+                <tr>
+                    <td class="nowrap"><span class="status-badge {{ row.status.color }}"><span class="status-dot"></span>{{ row.status.label }}</span></td>
+                    <td><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
+                    <td class="nowrap">{{ row.distribution.distr_no|default:"-" }}</td>
+                    <td class="nowrap">{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
+                    <td class="nowrap">{{ row.status.last_update_at|date:"d.m.Y H:i"|default:"-" }}</td>
+                    <td class="nowrap">{{ row.status.days_without_update|default:"-" }}</td>
+                    <td class="nowrap">{{ row.last_kind_label|default:"-" }}</td>
+                    <td class="nowrap">{{ row.n_cat|default:"-" }}</td>
+                    <td class="nowrap">{{ row.compliance|default:"-" }}</td>
+                    <td class="nowrap">{{ row.bank_status_label }}</td>
+                    <td class="nowrap">{{ row.distribution.payed_till|date:"d.m.Y"|default:"-" }}</td>
+                    <td class="nowrap">{{ row.distribution.get_state_display }}</td>
+                    <td class="nowrap">{{ row.latest_xml.imported_at|date:"d.m.Y H:i"|default:"-" }}</td>
+                    <td class="nowrap"><span class="kind-badge" title="{{ row.regularity.explanation }}">{{ row.regularity.label }}</span></td>
+                    <td class="nowrap">{{ row.regularity.average_interval_display }}</td>
+                    <td class="nowrap">{{ row.regularity.max_interval_display }}</td>
+                    <td class="nowrap">{{ row.regularity.exceedance_count }}</td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="17">Нет записей</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+{% include "updates/partials/pager.html" %}
+{% endblock %}
