@@ -1,0 +1,61 @@
+# Git metadata
+.git
+.git/**
+
+# Environment files and secrets
+.env
+.env.*
+
+# Python caches and local environments
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Runtime and collected assets
+staticfiles/
+*.log
+
+# Databases and backups
+backups/
+backup/
+db_backups/
+database_backups/
+db.sqlite3
+*.sqlite3
+*.dump
+*.backup
+*.bak
+*.sql
+*.sql.gz
+
+# Acceptance and real client source data
+data/acceptance/
+real-data/
+client-data/
+*.xls
+*.xlsx
+*.xml
+*.XML
+
+# Keep synthetic test fixtures if they are needed in the image
+!updates/tests/fixtures/
+!updates/tests/fixtures/**
+!tests/fixtures/
+!tests/fixtures/**
+
+# Generated exports, dumps and screenshots
+docs/backups/
+docs/phase_7_5d_exports/
+docs/phase_*_screenshots/
+docs/phase_7_7a_screenshots/
+
+# Local OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

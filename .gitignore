@@ -22,6 +22,8 @@ database_backups/
 *.bak
 *.sql
 *.sql.gz
+db.sqlite3
+*.sqlite3
 
 # Acceptance and real client source data
 data/acceptance/
