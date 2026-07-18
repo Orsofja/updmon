@@ -7,11 +7,18 @@ WORKDIR /app
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential libpq-dev \
+    && groupadd --system app \
+    && useradd --system --gid app --home-dir /app --shell /usr/sbin/nologin app \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . /app/
+COPY --chown=app:app . /app/
+
+RUN mkdir -p /app/staticfiles \
+    && chown app:app /app/staticfiles
+
+USER app
 
 CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000"]
