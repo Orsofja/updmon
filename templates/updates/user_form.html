@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+
+{% block title %}Создать пользователя{% endblock %}
+{% block page_title %}Настройки{% endblock %}
+
+{% block content %}
+<h1>Создать пользователя</h1>
+<p class="page-subtitle">Пароль задаётся здесь один раз и хранится только штатным безопасным способом Django.</p>
+
+<form method="post" class="panel settings-form">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+
+    <section class="settings-group">
+        <h2>Данные входа</h2>
+        <div class="field-grid">
+            <div>
+                <label for="{{ form.username.id_for_label }}">{{ form.username.label }}</label>
+                {{ form.username }}
+                {{ form.username.errors }}
+            </div>
+            <div>
+                <label for="{{ form.password1.id_for_label }}">{{ form.password1.label }}</label>
+                {{ form.password1 }}
+                {% if form.password1.help_text %}<div class="field-help">{{ form.password1.help_text }}</div>{% endif %}
+                {{ form.password1.errors }}
+            </div>
+            <div>
+                <label for="{{ form.password2.id_for_label }}">{{ form.password2.label }}</label>
+                {{ form.password2 }}
+                {% if form.password2.help_text %}<div class="field-help">{{ form.password2.help_text }}</div>{% endif %}
+                {{ form.password2.errors }}
+            </div>
+        </div>
+    </section>
+
+    <section class="settings-group">
+        <h2>Контактные данные</h2>
+        <div class="field-grid">
+            <div>
+                <label for="{{ form.first_name.id_for_label }}">{{ form.first_name.label }}</label>
+                {{ form.first_name }}
+                {{ form.first_name.errors }}
+            </div>
+            <div>
+                <label for="{{ form.last_name.id_for_label }}">{{ form.last_name.label }}</label>
+                {{ form.last_name }}
+                {{ form.last_name.errors }}
+            </div>
+            <div>
+                <label for="{{ form.email.id_for_label }}">{{ form.email.label }}</label>
+                {{ form.email }}
+                {{ form.email.errors }}
+            </div>
+        </div>
+    </section>
+
+    <section class="settings-group">
+        <h2>Доступ</h2>
+        <div class="field-grid">
+            <div>
+                <label>{{ form.is_active }} {{ form.is_active.label }}</label>
+                {% if form.is_active.help_text %}<div class="field-help">{{ form.is_active.help_text }}</div>{% endif %}
+                {{ form.is_active.errors }}
+            </div>
+            <div>
+                <label>{{ form.is_staff }} {{ form.is_staff.label }}</label>
+                {% if form.is_staff.help_text %}<div class="field-help">{{ form.is_staff.help_text }}</div>{% endif %}
+                {{ form.is_staff.errors }}
+            </div>
+            <div>
+                <label for="{{ form.curator_code.id_for_label }}">{{ form.curator_code.label }}</label>
+                {{ form.curator_code }}
+                {% if form.curator_code.help_text %}<div class="field-help">{{ form.curator_code.help_text }}</div>{% endif %}
+                {{ form.curator_code.errors }}
+            </div>
+        </div>
+    </section>
+
+    <div class="actions">
+        <button type="submit">Создать</button>
+        <a class="button secondary" href="{% url 'user_list' %}">Отмена</a>
+    </div>
+</form>
+{% endblock %}

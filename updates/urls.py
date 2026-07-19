@@ -16,5 +16,9 @@ urlpatterns = [
     path("archive/", views.archive, name="archive"),
     path("archive/<int:pk>/restore/", views.restore_archived, name="restore_archived"),
     path("settings/thresholds/", views.threshold_settings, name="threshold_settings"),
+    path("settings/users/", views.user_list, name="user_list"),
+    path("settings/users/new/", views.user_create, name="user_create"),
+    path("settings/users/<int:pk>/password/", views.user_password_change, name="user_password_change"),
+    path("settings/curators/<str:code>/", views.curator_account_edit, name="curator_account_edit"),
     path("analytics/", views.analytics, name="analytics"),
 ]

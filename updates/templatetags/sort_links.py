@@ -1,0 +1,23 @@
+from django import template
+
+register = template.Library()
+
+
+@register.simple_tag
+def sort_url(request, key, param="sort"):
+    query = request.GET.copy()
+    current = query.get(param, "")
+    query[param] = f"-{key}" if current == key else key
+    query.pop("page", None)
+    encoded = query.urlencode()
+    return f"?{encoded}" if encoded else "?"
+
+
+@register.simple_tag
+def sort_indicator(request, key, param="sort"):
+    current = request.GET.get(param, "")
+    if current == key:
+        return "▲"
+    if current == f"-{key}":
+        return "▼"
+    return ""

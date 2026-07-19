@@ -6,7 +6,8 @@ from urllib.parse import urlencode
 
 import openpyxl
 from django.contrib import messages
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth import get_user_model
+from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core.paginator import Paginator
 from django.db.models import Count
 from django.http import HttpResponse
@@ -17,9 +18,9 @@ from django.utils import timezone
 from .analytics import build_analytics
 from .client_services import save_client_distribution_form
 from .excel_importer import import_excel_content
-from .forms import ClientDistributionForm, ExcelImportForm, StatusThresholdForm, XmlImportForm
+from .forms import ClientDistributionForm, CuratorAccountForm, ExcelImportForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, XmlImportForm
 from .importers import import_xml_content
-from .models import BankSnapshot, ClientDistribution, ImportBatch, StatusThreshold, UpdateEvent, XmlImport
+from .models import BankSnapshot, ClientDistribution, CuratorAccount, ImportBatch, StatusThreshold, UpdateEvent, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity
 from .status_engine import get_update_status, restore_distribution, status_interval_labels
 
@@ -40,6 +41,7 @@ BANK_STATUS_LABELS = {
 
 FILTER_LABELS = {
     "q": "Поиск",
+    "view": "Представление",
     "color": "Статус",
     "curator": "Куратор",
     "kind": "Способ",
@@ -48,6 +50,8 @@ FILTER_LABELS = {
     "payed": "Срок оплаты",
     "regularity": "Регулярность",
     "attention": "Рабочая очередь",
+    "days_min": "Дней от",
+    "days_max": "Дней до",
 }
 
 FILTER_VALUE_LABELS = {
@@ -61,9 +65,10 @@ FILTER_VALUE_LABELS = {
     "kind": KIND_LABELS,
     "bank": BANK_STATUS_LABELS,
     "xml": {"yes": "Есть XML", "no": "Без XML"},
-    "payed": {"overdue": "Просрочен", "soon": "Ближайшие 30 дней"},
+    "payed": {"overdue": "Просрочен", "soon": "Ближайшие 30 дней", "active": "Действует"},
     "regularity": REGULARITY_LABELS,
     "attention": {"1": "Требуют внимания"},
+    "view": {"attention": "Требуют внимания", "irregular": "Нерегулярные", "without_xml": "Без XML"},
 }
 
 REVIEW_TYPE_LABELS = {
@@ -72,6 +77,10 @@ REVIEW_TYPE_LABELS = {
     "duplicate_distr_no": "Дубликаты",
     "unknown_curator": "Неизвестный куратор",
 }
+
+
+def is_staff_user(user):
+    return user.is_authenticated and user.is_staff
 
 
 def current_distributions():
@@ -152,7 +161,7 @@ def query_without(request, key: str) -> str:
 def active_filter_chips(request, curators) -> list[dict]:
     curator_names = {item["curator_code"]: item["curator_name"] or item["curator_code"] for item in curators}
     chips = []
-    for key in ["q", "color", "curator", "kind", "bank", "xml", "payed", "regularity", "attention"]:
+    for key in ["q", "color", "curator", "kind", "bank", "xml", "payed", "regularity", "attention", "days_min", "days_max"]:
         value = request.GET.get(key, "")
         if not value:
             continue
@@ -164,6 +173,22 @@ def active_filter_chips(request, curators) -> list[dict]:
             display = FILTER_VALUE_LABELS.get(key, {}).get(value, value)
         chips.append({"label": FILTER_LABELS[key], "value": display, "remove_query": query_without(request, key)})
     return chips
+
+
+def additional_filter_count(request) -> int:
+    return sum(1 for key in ["color", "curator", "xml", "payed", "regularity"] if request.GET.get(key, ""))
+
+
+def query_with_params(request, **updates) -> str:
+    query = request.GET.copy()
+    for key, value in updates.items():
+        if value in (None, ""):
+            query.pop(key, None)
+        else:
+            query[key] = str(value)
+    query.pop("page", None)
+    encoded = query.urlencode()
+    return f"?{encoded}" if encoded else "?"
 
 
 def add_query(**params) -> str:
@@ -262,6 +287,55 @@ def build_irregular_rows(distributions, *, today=None, thresholds=None) -> list[
     )
 
 
+def sort_attention_rows(rows, sort_key):
+    if not sort_key:
+        return rows
+    reverse = sort_key.startswith("-")
+    key = sort_key[1:] if reverse else sort_key
+
+    def value(row):
+        distribution = row["distribution"]
+        if key == "priority":
+            return row["priority_order"]
+        if key == "distr":
+            return distribution.distr_no
+        if key == "last_update":
+            return row["status"].last_update_at or timezone.datetime.min
+        if key == "days":
+            return row["status"].days_without_update if row["status"].days_without_update is not None else -1
+        if key == "curator":
+            return distribution.curator_name or distribution.curator_code or ""
+        return distribution.client_title.lower()
+
+    return sorted(rows, key=value, reverse=reverse)
+
+
+def sort_irregular_rows(rows, sort_key):
+    if not sort_key:
+        return rows
+    reverse = sort_key.startswith("-")
+    key = sort_key[1:] if reverse else sort_key
+
+    def value(row):
+        distribution = row["distribution"]
+        regularity = row["regularity"]
+        if key == "distr":
+            return distribution.distr_no
+        if key == "curator":
+            return distribution.curator_name or distribution.curator_code or ""
+        if key == "status":
+            return row["status"].color
+        if key == "avg_interval":
+            return regularity.average_interval_days or -1
+        if key == "max_interval":
+            return regularity.max_interval_days or -1
+        if key == "exceedance":
+            return regularity.exceedance_count
+        return distribution.client_title.lower()
+
+    return sorted(rows, key=value, reverse=reverse)
+
+
 @login_required
 def dashboard(request):
     today = timezone.localdate()
@@ -282,7 +356,11 @@ def dashboard(request):
     xml_without_client = XmlImport.objects.filter(match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND).count()
     curators = list(ClientDistribution.objects.exclude(curator_code="").values("curator_code", "curator_name").distinct().order_by("curator_code"))
     attention_curator = request.GET.get("attention_curator", "")
-    attention_query = add_query(attention="1", curator=attention_curator)
+    attention_query = add_query(view="attention", curator=attention_curator)
+    attention_sort = request.GET.get("attention_sort", "")
+    irregular_sort = request.GET.get("irregular_sort", "")
+    attention_queue = sort_attention_rows(build_attention_queue(distributions, today=today, thresholds=thresholds, curator_code=attention_curator), attention_sort)
+    irregular_rows = sort_irregular_rows(build_irregular_rows(distributions, today=today, thresholds=thresholds), irregular_sort)
 
     dashboard_data = {
         "total_current": total,
@@ -290,11 +368,13 @@ def dashboard(request):
         "last_excel_import": ImportBatch.objects.filter(import_type__in=[ImportBatch.ImportType.EXCEL_FULL, ImportBatch.ImportType.EXCEL_PARTIAL]).order_by("-started_at").first(),
         "last_xml_import": ImportBatch.objects.filter(import_type__in=[ImportBatch.ImportType.XML_SINGLE, ImportBatch.ImportType.XML_MULTIPLE, ImportBatch.ImportType.XML_FOLDER]).order_by("-started_at").first(),
         "regularity_cards": regularity_cards(color_counts, total, status_interval_labels(thresholds)),
-        "attention_queue": build_attention_queue(distributions, today=today, thresholds=thresholds, curator_code=attention_curator),
+        "attention_queue": attention_queue,
         "attention_curator": attention_curator,
+        "attention_sort": attention_sort,
         "attention_table_url": f"{reverse('distribution_list')}?{attention_query}",
-        "irregular_rows": build_irregular_rows(distributions, today=today, thresholds=thresholds),
-        "irregular_table_url": f"{reverse('distribution_list')}?{add_query(regularity='irregular')}",
+        "irregular_rows": irregular_rows,
+        "irregular_sort": irregular_sort,
+        "irregular_table_url": f"{reverse('distribution_list')}?{add_query(view='irregular')}",
         "regularity_settings": {
             "analysis_days": thresholds.regularity_analysis_days,
             "allowed_gap_days": thresholds.effective_regularity_allowed_gap_days,
@@ -320,6 +400,7 @@ def distribution_list(request):
     paginator = Paginator(rows, 25)
     page = paginator.get_page(request.GET.get("page"))
     curators = list(ClientDistribution.objects.exclude(curator_code="").values("curator_code", "curator_name").distinct().order_by("curator_code"))
+    view_counts = distribution_view_counts(request)
     return render(
         request,
         "updates/distribution_list.html",
@@ -329,6 +410,13 @@ def distribution_list(request):
             "curators": curators,
             "filters": request.GET,
             "active_filter_chips": active_filter_chips(request, curators),
+            "additional_filter_count": additional_filter_count(request),
+            "view_tabs": [
+                {"key": "", "label": "Все", "count": view_counts["all"], "href": query_with_params(request, view=""), "active": request.GET.get("view", "") == ""},
+                {"key": "attention", "label": "Требуют внимания", "count": view_counts["attention"], "href": query_with_params(request, view="attention"), "active": request.GET.get("view", "") == "attention"},
+                {"key": "irregular", "label": "Нерегулярные", "count": view_counts["irregular"], "href": query_with_params(request, view="irregular"), "active": request.GET.get("view", "") == "irregular"},
+                {"key": "without_xml", "label": "Без XML", "count": view_counts["without_xml"], "href": query_with_params(request, view="without_xml"), "active": request.GET.get("view", "") == "without_xml"},
+            ],
         },
     )
 
@@ -380,7 +468,6 @@ def export_distributions(request):
         "Дней без обновления",
         "Способ",
         "nCat",
-        "compliance",
         "Статус ИБ",
         "Payed till",
         "Состояние",
@@ -404,7 +491,6 @@ def export_distributions(request):
                 status.days_without_update,
                 status.last_kind,
                 row["n_cat"],
-                row["compliance"],
                 row["bank_status_label"],
                 distribution.payed_till,
                 distribution.get_state_display(),
@@ -424,19 +510,23 @@ def export_distributions(request):
     return response
 
 
-def build_distribution_rows(queryset, request):
+def build_distribution_rows(queryset, request=None, params=None):
     today = timezone.localdate()
     thresholds = StatusThreshold.current()
     rows = []
-    search = request.GET.get("q", "").strip().lower()
-    color_filter = request.GET.get("color", "")
-    curator_filter = request.GET.get("curator", "")
-    kind_filter = request.GET.get("kind", "")
-    bank_filter = request.GET.get("bank", "")
-    payed_filter = request.GET.get("payed", "")
-    xml_filter = request.GET.get("xml", "")
-    regularity_filter = request.GET.get("regularity", "")
-    attention_filter = request.GET.get("attention", "")
+    params = params if params is not None else request.GET
+    search = params.get("q", "").strip().lower()
+    view_filter = params.get("view", "")
+    color_filter = params.get("color", "")
+    curator_filter = params.get("curator", "")
+    kind_filter = params.get("kind", "")
+    bank_filter = params.get("bank", "")
+    payed_filter = params.get("payed", "")
+    xml_filter = params.get("xml", "")
+    regularity_filter = params.get("regularity", "")
+    attention_filter = params.get("attention", "")
+    days_min = params.get("days_min", "")
+    days_max = params.get("days_max", "")
 
     for distribution in queryset.order_by("client_title", "distr_no", "id"):
         status = get_update_status(distribution, today=today, thresholds=thresholds)
@@ -457,7 +547,6 @@ def build_distribution_rows(queryset, request):
             "last_kind_label": KIND_LABELS.get(status.last_kind, status.last_kind),
             "regularity": regularity,
             "n_cat": latest_snapshot.n_cat if latest_snapshot else None,
-            "compliance": latest_snapshot.compliance if latest_snapshot else "",
         }
 
         haystack = f"{distribution.client_title} {distribution.distr_no} {distribution.phone} {distribution.contact_name} {distribution.email}".lower()
@@ -471,6 +560,12 @@ def build_distribution_rows(queryset, request):
             continue
         if bank_filter and row["bank_status"] != bank_filter:
             continue
+        if view_filter == "attention" and status.color not in {"red", "orange"}:
+            continue
+        if view_filter == "irregular" and regularity.classification != "irregular":
+            continue
+        if view_filter == "without_xml" and has_xml:
+            continue
         if xml_filter == "yes" and not has_xml:
             continue
         if xml_filter == "no" and has_xml:
@@ -479,13 +574,40 @@ def build_distribution_rows(queryset, request):
             continue
         if attention_filter == "1" and status.color not in {"red", "orange"}:
             continue
+        if days_min:
+            try:
+                if status.days_without_update is None or status.days_without_update < int(days_min):
+                    continue
+            except ValueError:
+                pass
+        if days_max:
+            try:
+                if status.days_without_update is None or status.days_without_update > int(days_max):
+                    continue
+            except ValueError:
+                pass
         if payed_filter == "overdue" and (not distribution.payed_till or distribution.payed_till >= today):
             continue
         if payed_filter == "soon" and (not distribution.payed_till or distribution.payed_till < today or distribution.payed_till > today + timedelta(days=30)):
             continue
+        if payed_filter == "active" and (not distribution.payed_till or distribution.payed_till < today):
+            continue
 
         rows.append(row)
     return rows
+
+
+def distribution_view_counts(request):
+    counts = {}
+    for view_key in ["", "attention", "irregular", "without_xml"]:
+        params = request.GET.copy()
+        params.pop("page", None)
+        if view_key:
+            params["view"] = view_key
+        else:
+            params.pop("view", None)
+        counts[view_key or "all"] = len(build_distribution_rows(current_distributions(), params=params))
+    return counts
 
 
 def sort_rows(rows, sort_key):
@@ -496,12 +618,34 @@ def sort_rows(rows, sort_key):
         distribution = row["distribution"]
         if key == "distr":
             return distribution.distr_no
+        if key == "status":
+            return row["status"].color
+        if key == "curator":
+            return distribution.curator_name or distribution.curator_code or ""
         if key == "days":
             return row["status"].days_without_update if row["status"].days_without_update is not None else 999999
         if key == "last_update":
             return row["status"].last_update_at or timezone.datetime.min
+        if key == "kind":
+            return row["last_kind_label"] or ""
+        if key == "docs":
+            return row["n_cat"] or -1
+        if key == "bank":
+            return row["bank_status_label"] or ""
         if key == "payed":
             return distribution.payed_till or timezone.datetime.max.date()
+        if key == "state":
+            return distribution.get_state_display()
+        if key == "xml":
+            return row["latest_xml"].imported_at if row["latest_xml"] else timezone.datetime.min
+        if key == "regularity":
+            return row["regularity"].classification
+        if key == "avg_interval":
+            return row["regularity"].average_interval_days or -1
+        if key == "max_interval":
+            return row["regularity"].max_interval_days or -1
+        if key == "exceedance":
+            return row["regularity"].exceedance_count
         return distribution.client_title.lower()
 
     return sorted(rows, key=value, reverse=reverse)
@@ -570,7 +714,7 @@ def xml_import(request):
         files = form.cleaned_data["files"]
         batch = ImportBatch.objects.create(
             import_type=ImportBatch.ImportType.XML_MULTIPLE if len(files) > 1 else ImportBatch.ImportType.XML_SINGLE,
-            source_name=", ".join(upload.name for upload in files),
+            source_name=xml_batch_source_name([upload.name for upload in files]),
             uploaded_by=request.user,
         )
         for upload in files:
@@ -586,6 +730,20 @@ def xml_import(request):
         messages.success(request, f"Импорт XML завершен: файлов {batch.total_items}, предупреждений {batch.warning_items}, ошибок {batch.error_items}.")
         return redirect("import_log")
     return render(request, "updates/import_xml.html", {"form": form})
+
+
+def xml_batch_source_name(filenames):
+    filenames = [name for name in filenames if name]
+    if not filenames:
+        return "XML import"
+    if len(filenames) == 1:
+        return filenames[0][:255]
+
+    first_name = filenames[0]
+    source_name = f"{len(filenames)} XML files: {first_name}"
+    if len(source_name) <= 255:
+        return source_name
+    return f"{len(filenames)} XML files"
 
 
 @login_required
@@ -637,6 +795,52 @@ def threshold_settings(request):
     return render(request, "updates/threshold_settings.html", {"form": form})
 
 
+@user_passes_test(is_staff_user)
+def user_list(request):
+    users = get_user_model().objects.order_by("username")
+    curator_accounts = CuratorAccount.objects.select_related("user").order_by("code")
+    return render(request, "updates/user_list.html", {"users": users, "curator_accounts": curator_accounts})
+
+
+@user_passes_test(is_staff_user)
+def user_create(request):
+    form = StaffUserCreationForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        user = form.save()
+        curator_code = form.cleaned_data.get("curator_code")
+        if curator_code:
+            curator = CuratorAccount.objects.get(code=curator_code)
+            curator.user = user
+            curator.save(update_fields=["user", "updated_at"])
+            messages.success(request, f"Пользователь {user.username} создан и назначен куратором {curator.display_name}.")
+        else:
+            messages.success(request, f"Пользователь {user.username} создан.")
+        return redirect("user_list")
+    return render(request, "updates/user_form.html", {"form": form})
+
+
+@user_passes_test(is_staff_user)
+def user_password_change(request, pk):
+    target_user = get_object_or_404(get_user_model(), pk=pk)
+    form = StaffPasswordChangeForm(target_user, request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, f"Пароль пользователя {target_user.username} изменён.")
+        return redirect("user_list")
+    return render(request, "updates/user_password_form.html", {"form": form, "target_user": target_user})
+
+
+@user_passes_test(is_staff_user)
+def curator_account_edit(request, code):
+    curator_account = get_object_or_404(CuratorAccount, code=code)
+    form = CuratorAccountForm(request.POST or None, instance=curator_account)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, f"Куратор {curator_account.display_name} привязан к выбранной учётке.")
+        return redirect("user_list")
+    return render(request, "updates/curator_account_form.html", {"form": form, "curator_account": curator_account})
+
+
 @login_required
 def analytics(request):
-    return render(request, "updates/analytics.html", {"analytics": build_analytics()})
+    return render(request, "updates/analytics.html", {"analytics": build_analytics(request.user, request.GET.get("curator", ""))})

@@ -277,6 +277,7 @@ class RegularityInterfaceTests(TestCase):
                 "regularity_analysis_days": 365,
                 "regularity_allowed_gap_days": "",
                 "regularity_exceedance_limit": 2,
+                "docs_anomaly_large_increase": 100,
             }
         )
         self.assertTrue(form.is_valid(), form.errors)
@@ -293,6 +294,7 @@ class RegularityInterfaceTests(TestCase):
                 "regularity_analysis_days": 365,
                 "regularity_allowed_gap_days": 21,
                 "regularity_exceedance_limit": 2,
+                "docs_anomaly_large_increase": 100,
             },
             instance=threshold,
         )
@@ -309,6 +311,7 @@ class RegularityInterfaceTests(TestCase):
                 "regularity_analysis_days": 365,
                 "regularity_allowed_gap_days": "",
                 "regularity_exceedance_limit": 2,
+                "docs_anomaly_large_increase": 100,
             },
             instance=threshold,
         )
@@ -327,6 +330,7 @@ class RegularityInterfaceTests(TestCase):
                 "regularity_analysis_days": 0,
                 "regularity_allowed_gap_days": 0,
                 "regularity_exceedance_limit": 0,
+                "docs_anomaly_large_increase": 0,
             }
         )
 
@@ -338,6 +342,7 @@ class RegularityInterfaceTests(TestCase):
         self.assertIn("regularity_analysis_days", form.errors)
         self.assertIn("regularity_allowed_gap_days", form.errors)
         self.assertIn("regularity_exceedance_limit", form.errors)
+        self.assertIn("docs_anomaly_large_increase", form.errors)
 
     def test_distribution_detail_splits_multiple_emails_into_mailto_links(self):
         self.client.login(username="tester", password="password")

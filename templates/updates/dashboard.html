@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load sort_links %}
 
 {% block title %}Дашборд{% endblock %}
 {% block page_title %}Обзор{% endblock %}
@@ -36,8 +37,8 @@
     <a class="button secondary" href="{{ dashboard.attention_table_url }}">Открыть полную выборку</a>
 </div>
 <section class="panel">
-    <form method="get" class="actions" style="margin-bottom: var(--space-4);">
-        <label style="min-width: 220px;">Куратор<br>
+    <form method="get" class="actions align-end" style="margin-bottom: var(--space-4);">
+        <label style="min-width: 220px;"><span class="label-text">Куратор</span>
             <select name="attention_curator">
                 <option value="">Все</option>
                 {% for curator in curators %}
@@ -52,12 +53,12 @@
         <div class="table-shell">
             <table class="operational-table">
                 <tr>
-                    <th>Приоритет</th>
-                    <th>Клиент</th>
-                    <th>Distr no.</th>
-                    <th>Последняя дата обновления</th>
-                    <th>Дней без обновления</th>
-                    <th>Куратор</th>
+                    <th><a class="sort-link" href="{% sort_url request 'priority' 'attention_sort' %}">Приоритет <span class="sort-indicator">{% sort_indicator request 'priority' 'attention_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'client' 'attention_sort' %}">Клиент <span class="sort-indicator">{% sort_indicator request 'client' 'attention_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'distr' 'attention_sort' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' 'attention_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'last_update' 'attention_sort' %}">Последняя дата обновления <span class="sort-indicator">{% sort_indicator request 'last_update' 'attention_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'days' 'attention_sort' %}">Дней без обновления <span class="sort-indicator">{% sort_indicator request 'days' 'attention_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'curator' 'attention_sort' %}">Куратор <span class="sort-indicator">{% sort_indicator request 'curator' 'attention_sort' %}</span></a></th>
                     <th>Действие</th>
                 </tr>
                 {% for row in dashboard.attention_queue %}
@@ -94,16 +95,16 @@
         <div class="table-shell">
             <table class="operational-table">
                 <tr>
-                    <th class="client-cell">Клиент</th>
-                    <th class="distr-col">Distr no.</th>
-                    <th>Куратор</th>
-                    <th>Текущий статус</th>
-                    <th>Средний интервал</th>
-                    <th>Максимальный перерыв</th>
-                    <th>Превышений</th>
+                    <th class="client-cell"><a class="sort-link" href="{% sort_url request 'client' 'irregular_sort' %}">Клиент <span class="sort-indicator">{% sort_indicator request 'client' 'irregular_sort' %}</span></a></th>
+                    <th class="distr-col"><a class="sort-link" href="{% sort_url request 'distr' 'irregular_sort' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'curator' 'irregular_sort' %}">Куратор <span class="sort-indicator">{% sort_indicator request 'curator' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'status' 'irregular_sort' %}">Текущий статус <span class="sort-indicator">{% sort_indicator request 'status' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'avg_interval' 'irregular_sort' %}">Средний интервал <span class="sort-indicator">{% sort_indicator request 'avg_interval' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'max_interval' 'irregular_sort' %}">Максимальный перерыв <span class="sort-indicator">{% sort_indicator request 'max_interval' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'exceedance' 'irregular_sort' %}">Превышений <span class="sort-indicator">{% sort_indicator request 'exceedance' 'irregular_sort' %}</span></a></th>
                     <th>Действие</th>
                 </tr>
-                {% for row in dashboard.irregular_rows %}
+                {% for row in dashboard.irregular_rows|slice:":10" %}
                     <tr>
                         <td class="client-cell"><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
                         <td class="nowrap">{{ row.distribution.distr_no|default:"-" }}</td>
@@ -117,6 +118,11 @@
                 {% endfor %}
             </table>
         </div>
+        {% if dashboard.irregular_rows|length > 10 %}
+            <div class="actions" style="margin-top: var(--space-3);">
+                <a class="button secondary" href="{{ dashboard.irregular_table_url }}">Показать всех {{ dashboard.irregular_rows|length }}</a>
+            </div>
+        {% endif %}
     {% else %}
         <div class="empty-state compact">
             <strong>Нет клиентов с признаками нерегулярного обновления</strong>

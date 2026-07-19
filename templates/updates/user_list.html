@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block title %}Пользователи{% endblock %}
+{% block page_title %}Настройки{% endblock %}
+
+{% block content %}
+<div class="section-title" style="margin-top:0;">
+    <div>
+        <h1>Пользователи</h1>
+        <p class="page-subtitle">Создание сотрудников, которым разрешён вход в систему.</p>
+    </div>
+    <a class="button" href="{% url 'user_create' %}">Создать пользователя</a>
+</div>
+
+<section class="panel" style="margin-bottom: var(--space-5);">
+    <h2 style="margin-top:0;">Кураторы</h2>
+    <p class="muted">Коды из Excel остаются прежними, здесь задаётся учётка сотрудника для каждого куратора.</p>
+    <div class="table-shell">
+        <table>
+            <thead>
+                <tr>
+                    <th>Код</th>
+                    <th>Куратор</th>
+                    <th>Учётка</th>
+                    <th>Действие</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for curator in curator_accounts %}
+                    <tr>
+                        <td class="nowrap">{{ curator.code }}</td>
+                        <td>{{ curator.display_name }}</td>
+                        <td>{% if curator.user %}{{ curator.user.username }}{% else %}<span class="muted">Не назначена</span>{% endif %}</td>
+                        <td class="nowrap"><a class="button secondary compact" href="{% url 'curator_account_edit' curator.code %}">Назначить учётку</a></td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<div class="table-shell">
+    <table>
+        <thead>
+            <tr>
+                <th>Логин</th>
+                <th>Имя</th>
+                <th>E-mail</th>
+                <th>Роль</th>
+                <th>Статус</th>
+                <th>Последний вход</th>
+                <th>Действия</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for user in users %}
+                <tr>
+                    <td class="nowrap">{{ user.username }}</td>
+                    <td>{{ user.get_full_name|default:"—" }}</td>
+                    <td>{{ user.email|default:"—" }}</td>
+                    <td>{% if user.is_staff %}Администратор{% else %}Пользователь{% endif %}</td>
+                    <td>{% if user.is_active %}Активен{% else %}Отключён{% endif %}</td>
+                    <td class="nowrap">{{ user.last_login|date:"d.m.Y H:i"|default:"—" }}</td>
+                    <td class="nowrap"><a class="button secondary compact" href="{% url 'user_password_change' user.pk %}">Сменить пароль</a></td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="7">Пользователей пока нет.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}

@@ -1,12 +1,152 @@
-{% extends "base.html" %}
+{% load static %}
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Вход</title>
+    <style>
+        :root {
+            --primary: #1D4ED8;
+            --primary-dark: #173EA8;
+            --navigation: #17243A;
+            --background: #F4F7FB;
+            --surface: #FFFFFF;
+            --border: #D6E0EE;
+            --text: #172033;
+            --muted: #667085;
+            --error: #D92D20;
+            --shadow: 0 18px 42px rgba(23, 36, 58, .12);
+            --radius: 12px;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            background:
+                radial-gradient(circle at 50% 0%, rgba(29, 78, 216, .10), transparent 34%),
+                var(--background);
+            color: var(--text);
+            font-family: Arial, Helvetica, sans-serif;
+            font-size: 15px;
+            font-weight: 400;
+        }
+        .login-page {
+            width: min(100% - 32px, 380px);
+        }
+        .login-brand {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 24px;
+            text-align: center;
+        }
+        .login-logo {
+            width: 82px;
+            height: 82px;
+            object-fit: contain;
+            mix-blend-mode: multiply;
+        }
+        .login-title {
+            margin: 0;
+            color: var(--navigation);
+            font-size: 22px;
+            line-height: 1.2;
+            font-weight: 700;
+        }
+        .login-subtitle {
+            margin: 4px 0 0;
+            color: var(--muted);
+            font-size: 14px;
+        }
+        .login-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            box-shadow: var(--shadow);
+            padding: 24px;
+        }
+        label {
+            display: block;
+            margin-bottom: 8px;
+            color: var(--muted);
+            font-size: 14px;
+        }
+        input {
+            width: 100%;
+            min-height: 44px;
+            padding: 10px 12px;
+            border: 1px solid #BFD0E4;
+            border-radius: 8px;
+            color: var(--text);
+            font: inherit;
+        }
+        input:focus {
+            outline: 3px solid rgba(29, 78, 216, .16);
+            border-color: var(--primary);
+        }
+        .field {
+            margin-bottom: 18px;
+        }
+        .errorlist {
+            margin: 0 0 14px;
+            padding-left: 20px;
+            color: var(--error);
+            font-size: 14px;
+        }
+        .login-error {
+            margin-bottom: 16px;
+            padding: 10px 12px;
+            border: 1px solid #FDA29B;
+            border-radius: 8px;
+            background: #FEF3F2;
+            color: #B42318;
+            line-height: 1.4;
+        }
+        button {
+            width: 100%;
+            min-height: 44px;
+            border: 0;
+            border-radius: 8px;
+            background: var(--primary);
+            color: #fff;
+            font: inherit;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        button:hover { background: var(--primary-dark); }
+    </style>
+</head>
+<body>
+    <main class="login-page">
+        <div class="login-brand">
+            <img class="login-logo" src="{% static 'img/bc-owl-logo.jpg' %}" alt="">
+            <div>
+                <h1 class="login-title">Вход в систему</h1>
+                <p class="login-subtitle">Авторизация пользователя</p>
+            </div>
+        </div>
 
-{% block title %}Вход{% endblock %}
-
-{% block content %}
-<h1>Вход в систему</h1>
-<form method="post">
-    {% csrf_token %}
-    {{ form.as_p }}
-    <button type="submit">Войти</button>
-</form>
-{% endblock %}
+        <form class="login-card" method="post">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="login-error">{{ form.non_field_errors }}</div>
+            {% endif %}
+            <div class="field">
+                <label for="{{ form.username.id_for_label }}">Логин</label>
+                {{ form.username }}
+                {{ form.username.errors }}
+            </div>
+            <div class="field">
+                <label for="{{ form.password.id_for_label }}">Пароль</label>
+                {{ form.password }}
+                {{ form.password.errors }}
+            </div>
+            <button type="submit">Войти</button>
+        </form>
+    </main>
+</body>
+</html>

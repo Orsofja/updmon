@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load sort_links %}
 
 {% block title %}Дистрибутивы{% endblock %}
 {% block page_title %}Дистрибутивы{% endblock %}
@@ -7,117 +8,112 @@
 <div class="section-title" style="margin-top: 0;">
     <div>
         <h1>Единая таблица дистрибутивов</h1>
-        <p class="page-subtitle">Найдено записей: {{ total_found }}</p>
+        <p class="page-subtitle">Поиск, рабочие представления, фильтры и экспорт текущей выборки.</p>
     </div>
     <a class="button" href="{% url 'distribution_create' %}">Добавить запись</a>
 </div>
 
-<section class="panel filters-panel">
+<section class="panel filters-panel distribution-filter-panel">
     <form method="get">
-        <div class="filters">
-            <label>Поиск<br><input type="search" name="q" value="{{ filters.q }}" placeholder="Клиент, номер, e-mail, контакт"></label>
-            <label>Цвет<br>
-                <select name="color">
-                    <option value="">Все</option>
-                    <option value="green" {% if filters.color == "green" %}selected{% endif %}>Актуально</option>
-                    <option value="yellow" {% if filters.color == "yellow" %}selected{% endif %}>Внимание</option>
-                    <option value="orange" {% if filters.color == "orange" %}selected{% endif %}>Требуется связаться</option>
-                    <option value="red" {% if filters.color == "red" %}selected{% endif %}>SOS</option>
-                    <option value="gray" {% if filters.color == "gray" %}selected{% endif %}>Нет данных</option>
-                </select>
-            </label>
-            <label>Куратор<br>
-                <select name="curator">
-                    <option value="">Все</option>
-                    {% for curator in curators %}
-                        <option value="{{ curator.curator_code }}" {% if filters.curator == curator.curator_code %}selected{% endif %}>{{ curator.curator_name|default:curator.curator_code }}</option>
-                    {% endfor %}
-                </select>
-            </label>
-            <label>Способ последнего обновления <span title="Фильтр проверяет только последнее событие, а не всю историю.">ⓘ</span><br>
-                <select name="kind">
-                    <option value="">Все</option>
-                    <option value="I" {% if filters.kind == "I" %}selected{% endif %}>I — интернет</option>
-                    <option value="P" {% if filters.kind == "P" %}selected{% endif %}>P — классическое/массовое</option>
-                    <option value="R" {% if filters.kind == "R" %}selected{% endif %}>R — замена ИБ</option>
-                </select>
-            </label>
-            <label>Состояние ИБ<br>
-                <select name="bank">
-                    <option value="">Все</option>
-                    <option value="ok" {% if filters.bank == "ok" %}selected{% endif %}>Норма</option>
-                    <option value="warning" {% if filters.bank == "warning" %}selected{% endif %}>Есть нарушения</option>
-                    <option value="no_data" {% if filters.bank == "no_data" %}selected{% endif %}>Нет данных</option>
-                </select>
-            </label>
-            <label>XML<br>
-                <select name="xml">
-                    <option value="">Все</option>
-                    <option value="yes" {% if filters.xml == "yes" %}selected{% endif %}>Есть</option>
-                    <option value="no" {% if filters.xml == "no" %}selected{% endif %}>Нет</option>
-                </select>
-            </label>
-            <label>Срок оплаты<br>
-                <select name="payed">
-                    <option value="">Все</option>
-                    <option value="overdue" {% if filters.payed == "overdue" %}selected{% endif %}>Просрочен</option>
-                    <option value="soon" {% if filters.payed == "soon" %}selected{% endif %}>Ближайшие 30 дней</option>
-                </select>
-            </label>
-            <label>Регулярность обновлений<br>
-                <select name="regularity">
-                    <option value="">Все</option>
-                    <option value="regular" {% if filters.regularity == "regular" %}selected{% endif %}>Регулярно</option>
-                    <option value="irregular" {% if filters.regularity == "irregular" %}selected{% endif %}>Нерегулярно</option>
-                    <option value="insufficient_history" {% if filters.regularity == "insufficient_history" %}selected{% endif %}>Недостаточно истории</option>
-                </select>
-            </label>
-            <label>Сортировка<br>
-                <select name="sort">
-                    <option value="client" {% if filters.sort == "client" %}selected{% endif %}>Клиент</option>
-                    <option value="distr" {% if filters.sort == "distr" %}selected{% endif %}>Distr no.</option>
-                    <option value="-last_update" {% if filters.sort == "-last_update" %}selected{% endif %}>Последнее обновление</option>
-                    <option value="-days" {% if filters.sort == "-days" %}selected{% endif %}>Дней без обновления</option>
-                    <option value="payed" {% if filters.sort == "payed" %}selected{% endif %}>Срок оплаты</option>
-                </select>
-            </label>
+        {% if filters.view %}<input type="hidden" name="view" value="{{ filters.view }}">{% endif %}
+        {% if filters.sort %}<input type="hidden" name="sort" value="{{ filters.sort }}">{% endif %}
+        <div class="search-row">
+            <input type="search" name="q" value="{{ filters.q }}" placeholder="Найти клиента по названию, Distr no., контакту, телефону или e-mail" aria-label="Поиск клиентов">
+            <button type="submit">Найти</button>
+            <button class="secondary" type="button" data-filter-toggle aria-expanded="{% if additional_filter_count %}true{% else %}false{% endif %}" aria-controls="advanced-filters">
+                Все фильтры{% if additional_filter_count %} · {{ additional_filter_count }}{% endif %}
+            </button>
         </div>
+
+        <div id="advanced-filters" class="advanced-filters {% if additional_filter_count %}is-open{% endif %}">
+            <div class="filter-group">
+                <span class="filter-title">Цветовой статус</span>
+                <label class="option-pill"><input type="radio" name="color" value="" {% if not filters.color %}checked{% endif %}>Все</label>
+                <label class="option-pill"><input type="radio" name="color" value="red" {% if filters.color == "red" %}checked{% endif %}>SOS</label>
+                <label class="option-pill"><input type="radio" name="color" value="orange" {% if filters.color == "orange" %}checked{% endif %}>Требуется связаться</label>
+                <label class="option-pill"><input type="radio" name="color" value="yellow" {% if filters.color == "yellow" %}checked{% endif %}>Внимание</label>
+                <label class="option-pill"><input type="radio" name="color" value="green" {% if filters.color == "green" %}checked{% endif %}>Актуально</label>
+                <label class="option-pill"><input type="radio" name="color" value="gray" {% if filters.color == "gray" %}checked{% endif %}>Нет данных</label>
+            </div>
+            <div class="filter-group">
+                <span class="filter-title">Куратор</span>
+                <label class="option-pill"><input type="radio" name="curator" value="" {% if not filters.curator %}checked{% endif %}>Все</label>
+                {% for curator in curators %}
+                    <label class="option-pill"><input type="radio" name="curator" value="{{ curator.curator_code }}" {% if filters.curator == curator.curator_code %}checked{% endif %}>{{ curator.curator_name|default:curator.curator_code }}</label>
+                {% endfor %}
+            </div>
+            <div class="filter-group">
+                <span class="filter-title">Наличие XML</span>
+                <label class="option-pill"><input type="radio" name="xml" value="" {% if not filters.xml %}checked{% endif %}>Все</label>
+                <label class="option-pill"><input type="radio" name="xml" value="yes" {% if filters.xml == "yes" %}checked{% endif %}>Есть XML</label>
+                <label class="option-pill"><input type="radio" name="xml" value="no" {% if filters.xml == "no" %}checked{% endif %}>Без XML</label>
+            </div>
+            <div class="filter-group">
+                <span class="filter-title">Срок оплаты</span>
+                <label class="option-pill"><input type="radio" name="payed" value="" {% if not filters.payed %}checked{% endif %}>Все</label>
+                <label class="option-pill"><input type="radio" name="payed" value="overdue" {% if filters.payed == "overdue" %}checked{% endif %}>Истёк</label>
+                <label class="option-pill"><input type="radio" name="payed" value="soon" {% if filters.payed == "soon" %}checked{% endif %}>Ближайшие 30 дней</label>
+                <label class="option-pill"><input type="radio" name="payed" value="active" {% if filters.payed == "active" %}checked{% endif %}>Действует</label>
+            </div>
+            <div class="filter-group">
+                <span class="filter-title">Регулярность обновлений</span>
+                <label class="option-pill"><input type="radio" name="regularity" value="" {% if not filters.regularity %}checked{% endif %}>Все</label>
+                <label class="option-pill"><input type="radio" name="regularity" value="regular" {% if filters.regularity == "regular" %}checked{% endif %}>Регулярно</label>
+                <label class="option-pill"><input type="radio" name="regularity" value="irregular" {% if filters.regularity == "irregular" %}checked{% endif %}>Нерегулярно</label>
+                <label class="option-pill"><input type="radio" name="regularity" value="insufficient_history" {% if filters.regularity == "insufficient_history" %}checked{% endif %}>Недостаточно истории</label>
+            </div>
+            <div class="actions">
+                <button type="submit">Применить фильтры</button>
+                <a class="button secondary" href="{% url 'distribution_list' %}">Сбросить всё</a>
+            </div>
+        </div>
+    </form>
+</section>
+
+<nav class="view-tabs" aria-label="Рабочие представления">
+    {% for tab in view_tabs %}
+        <a class="view-tab {% if tab.active %}is-active{% endif %}" href="{{ tab.href }}">{{ tab.label }} <span>{{ tab.count }}</span></a>
+    {% endfor %}
+</nav>
+
+<div class="result-toolbar">
+    <div>
         {% if active_filter_chips %}
             <div class="chips">
                 {% for chip in active_filter_chips %}
                     <span class="chip">{{ chip.label }}: {{ chip.value }} <a href="{% url 'distribution_list' %}{% if chip.remove_query %}?{{ chip.remove_query }}{% endif %}" aria-label="Удалить фильтр">×</a></span>
                 {% endfor %}
+                <a class="chip reset-chip" href="{% url 'distribution_list' %}">Сбросить всё</a>
             </div>
         {% endif %}
-        <div class="actions" style="margin-top: var(--space-4);">
-            <button type="submit">Применить фильтры</button>
-            <a class="button secondary" href="{% url 'distribution_list' %}">Сбросить</a>
-            <a class="button secondary" href="{% url 'export_distributions' %}?{{ request.GET.urlencode }}">Экспортировать XLSX</a>
-        </div>
-    </form>
-</section>
+        <div class="found-count">Найдено записей: {{ total_found }}</div>
+    </div>
+    <a class="button secondary export-button" href="{% url 'export_distributions' %}?{{ request.GET.urlencode }}">
+        <span class="desktop-label">Экспортировать текущую выборку XLSX ({{ total_found }})</span>
+        <span class="mobile-label">Экспорт XLSX · {{ total_found }}</span>
+    </a>
+</div>
 
 <div class="table-shell distribution-table-shell">
     <table>
         <thead>
             <tr>
-                <th class="col-status">Статус</th>
-                <th class="col-client">Клиент</th>
-                <th class="col-distr">Distr no.</th>
-                <th class="col-short">Куратор</th>
-                <th class="col-date">Последнее обновление</th>
-                <th class="col-short">Дней без обновления</th>
-                <th class="col-wide">Последний способ</th>
-                <th class="col-short">Документов</th>
-                <th class="col-wide">Соответствие эталону</th>
-                <th class="col-wide">Состояние ИБ</th>
-                <th class="col-date">Срок оплаты</th>
-                <th class="col-short">Состояние</th>
-                <th class="col-date">Последний XML</th>
-                <th class="col-wide">Регулярность</th>
-                <th class="col-short">Средний интервал</th>
-                <th class="col-short">Макс. перерыв</th>
-                <th class="col-short">Превышений</th>
+                <th class="col-status"><a class="sort-link" href="{% sort_url request 'status' %}">Статус <span class="sort-indicator">{% sort_indicator request 'status' %}</span></a></th>
+                <th class="col-client"><a class="sort-link" href="{% sort_url request 'client' %}">Клиент <span class="sort-indicator">{% sort_indicator request 'client' %}</span></a></th>
+                <th class="col-distr"><a class="sort-link" href="{% sort_url request 'distr' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' %}</span></a></th>
+                <th class="col-short"><a class="sort-link" href="{% sort_url request 'curator' %}">Куратор <span class="sort-indicator">{% sort_indicator request 'curator' %}</span></a></th>
+                <th class="col-date"><a class="sort-link" href="{% sort_url request 'last_update' %}">Последнее обновление <span class="sort-indicator">{% sort_indicator request 'last_update' %}</span></a></th>
+                <th class="col-short"><a class="sort-link" href="{% sort_url request 'days' %}">Дней без обновления <span class="sort-indicator">{% sort_indicator request 'days' %}</span></a></th>
+                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'kind' %}">Последний способ <span class="sort-indicator">{% sort_indicator request 'kind' %}</span></a></th>
+                <th class="col-short"><a class="sort-link" href="{% sort_url request 'docs' %}">Документов <span class="sort-indicator">{% sort_indicator request 'docs' %}</span></a></th>
+                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'bank' %}">Состояние ИБ <span class="sort-indicator">{% sort_indicator request 'bank' %}</span></a></th>
+                <th class="col-date"><a class="sort-link" href="{% sort_url request 'payed' %}">Срок оплаты <span class="sort-indicator">{% sort_indicator request 'payed' %}</span></a></th>
+                <th class="col-short"><a class="sort-link" href="{% sort_url request 'state' %}">Состояние <span class="sort-indicator">{% sort_indicator request 'state' %}</span></a></th>
+                <th class="col-date"><a class="sort-link" href="{% sort_url request 'xml' %}">Последний XML <span class="sort-indicator">{% sort_indicator request 'xml' %}</span></a></th>
+                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'regularity' %}">Регулярность <span class="sort-indicator">{% sort_indicator request 'regularity' %}</span></a></th>
+                <th class="col-short"><a class="sort-link" href="{% sort_url request 'avg_interval' %}">Средний интервал <span class="sort-indicator">{% sort_indicator request 'avg_interval' %}</span></a></th>
+                <th class="col-short"><a class="sort-link" href="{% sort_url request 'max_interval' %}">Макс. перерыв <span class="sort-indicator">{% sort_indicator request 'max_interval' %}</span></a></th>
+                <th class="col-short"><a class="sort-link" href="{% sort_url request 'exceedance' %}">Превышений <span class="sort-indicator">{% sort_indicator request 'exceedance' %}</span></a></th>
             </tr>
         </thead>
         <tbody>
@@ -131,7 +127,6 @@
                     <td class="nowrap">{{ row.status.days_without_update|default:"-" }}</td>
                     <td class="nowrap">{{ row.last_kind_label|default:"-" }}</td>
                     <td class="nowrap">{{ row.n_cat|default:"-" }}</td>
-                    <td class="nowrap">{{ row.compliance|default:"-" }}</td>
                     <td class="nowrap">{{ row.bank_status_label }}</td>
                     <td class="nowrap">{{ row.distribution.payed_till|date:"d.m.Y"|default:"-" }}</td>
                     <td class="nowrap">{{ row.distribution.get_state_display }}</td>
@@ -142,7 +137,7 @@
                     <td class="nowrap">{{ row.regularity.exceedance_count }}</td>
                 </tr>
             {% empty %}
-                <tr><td colspan="17">Нет записей</td></tr>
+                <tr><td colspan="16">Нет записей</td></tr>
             {% endfor %}
         </tbody>
     </table>

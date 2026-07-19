@@ -131,6 +131,20 @@ class ClientDistribution(TimeStampedModel):
         return ""
 
 
+class CuratorAccount(TimeStampedModel):
+    code = models.CharField("код куратора", max_length=32, unique=True)
+    display_name = models.CharField("имя куратора", max_length=64)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="curator_accounts", on_delete=models.SET_NULL)
+
+    class Meta:
+        verbose_name = "учетка куратора"
+        verbose_name_plural = "учетки кураторов"
+        ordering = ["code"]
+
+    def __str__(self) -> str:
+        return f"{self.display_name} ({self.code})"
+
+
 class ClientPresenceHistory(TimeStampedModel):
     class EventType(models.TextChoices):
         SEEN = "seen", "Найден в Excel"
@@ -263,6 +277,7 @@ class StatusThreshold(TimeStampedModel):
     regularity_analysis_days = models.PositiveIntegerField("период анализа регулярности", default=365)
     regularity_allowed_gap_days = models.PositiveIntegerField("допустимый перерыв в обновлениях", null=True, blank=True)
     regularity_exceedance_limit = models.PositiveIntegerField("превышений для нерегулярности", default=2)
+    docs_anomaly_large_increase = models.PositiveIntegerField("крупный прирост документов", default=100)
 
     class Meta:
         verbose_name = "настройки порогов"
@@ -283,3 +298,54 @@ class StatusThreshold(TimeStampedModel):
     @property
     def effective_regularity_allowed_gap_days(self) -> int:
         return self.regularity_allowed_gap_days or self.green_max_days
+
+
+class StatusSnapshot(TimeStampedModel):
+    snapshot_date = models.DateField("дата снимка")
+    curator_code = models.CharField("код куратора", max_length=32, blank=True)
+    total = models.PositiveIntegerField("всего", default=0)
+    green = models.PositiveIntegerField("актуально", default=0)
+    yellow = models.PositiveIntegerField("внимание", default=0)
+    orange = models.PositiveIntegerField("требуется связаться", default=0)
+    red = models.PositiveIntegerField("SOS", default=0)
+    gray = models.PositiveIntegerField("нет данных", default=0)
+
+    class Meta:
+        verbose_name = "снимок статусов"
+        verbose_name_plural = "снимки статусов"
+        ordering = ["-snapshot_date", "curator_code"]
+        constraints = [
+            models.UniqueConstraint(fields=["snapshot_date", "curator_code"], name="uniq_status_snapshot_by_day_curator")
+        ]
+        indexes = [
+            models.Index(fields=["snapshot_date"], name="updates_sta_snapsho_14f0d0_idx"),
+            models.Index(fields=["curator_code"], name="updates_sta_curator_94e5a1_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.snapshot_date} {self.curator_code or 'all'}"
+
+
+class DistributionStatusSnapshot(TimeStampedModel):
+    snapshot_date = models.DateField("дата снимка")
+    distribution = models.ForeignKey(ClientDistribution, related_name="status_snapshots", on_delete=models.CASCADE)
+    distr_no = models.CharField("Distr no.", max_length=32, db_index=True)
+    curator_code = models.CharField("код куратора", max_length=32, blank=True, db_index=True)
+    color = models.CharField("цветовой статус", max_length=16)
+    regularity = models.CharField("регулярность", max_length=32)
+    days_without_update = models.IntegerField("дней без обновления", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "снимок статуса дистрибутива"
+        verbose_name_plural = "снимки статусов дистрибутивов"
+        ordering = ["-snapshot_date", "distr_no"]
+        constraints = [
+            models.UniqueConstraint(fields=["snapshot_date", "distribution"], name="uniq_distribution_status_snapshot_day")
+        ]
+        indexes = [
+            models.Index(fields=["snapshot_date", "color"], name="upd_dss_date_color_idx"),
+            models.Index(fields=["curator_code", "snapshot_date"], name="upd_dss_cur_date_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.snapshot_date} {self.distr_no} {self.color}"

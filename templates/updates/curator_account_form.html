@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+
+{% block title %}Назначить куратора{% endblock %}
+{% block page_title %}Настройки{% endblock %}
+
+{% block content %}
+<h1>Назначить учётку куратора</h1>
+<p class="page-subtitle">Куратор: <strong>{{ curator_account.display_name }}</strong>, код из Excel: <strong>{{ curator_account.code }}</strong>.</p>
+
+<form method="post" class="panel settings-form">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <section class="settings-group">
+        <h2>Связь с пользователем</h2>
+        <div class="field-grid">
+            <div>
+                <label for="{{ form.user.id_for_label }}">{{ form.user.label }}</label>
+                {{ form.user }}
+                {{ form.user.errors }}
+                <div class="field-help">Можно оставить пустым, если учётка сотрудника ещё не создана.</div>
+            </div>
+        </div>
+    </section>
+    <div class="actions">
+        <button type="submit">Сохранить</button>
+        <a class="button secondary" href="{% url 'user_list' %}">Отмена</a>
+    </div>
+</form>
+{% endblock %}

@@ -71,6 +71,19 @@
         </div>
     </section>
 
+    <section class="settings-group">
+        <h2>Диагностика документов</h2>
+        <p class="muted">Порог используется только как сигнал для проверки резких изменений количества документов.</p>
+        <div class="field-grid">
+            <div>
+                <label for="{{ form.docs_anomaly_large_increase.id_for_label }}">{{ form.docs_anomaly_large_increase.label }}</label>
+                {{ form.docs_anomaly_large_increase }}
+                {% if form.docs_anomaly_large_increase.help_text %}<div class="field-help">{{ form.docs_anomaly_large_increase.help_text }}</div>{% endif %}
+                {{ form.docs_anomaly_large_increase.errors }}
+            </div>
+        </div>
+    </section>
+
     <div class="actions">
         <button type="submit">Сохранить</button>
     </div>

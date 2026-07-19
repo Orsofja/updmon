@@ -1,6 +1,8 @@
 from django import forms
+from django.contrib.auth import get_user_model
+from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
 
-from .models import ClientDistribution, StatusThreshold
+from .models import ClientDistribution, CuratorAccount, StatusThreshold
 from .utils import normalize_distribution_no
 
 
@@ -32,6 +34,66 @@ class XmlImportForm(forms.Form):
     files = MultipleFileField(label="XML-файлы")
 
 
+class StaffUserCreationForm(UserCreationForm):
+    curator_code = forms.ChoiceField(label="Куратор", required=False)
+
+    class Meta(UserCreationForm.Meta):
+        model = get_user_model()
+        fields = ("username", "first_name", "last_name", "email", "is_staff", "is_active")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["username"].label = "Логин"
+        self.fields["first_name"].label = "Имя"
+        self.fields["last_name"].label = "Фамилия"
+        self.fields["email"].label = "E-mail"
+        self.fields["is_staff"].label = "Права администратора"
+        self.fields["is_staff"].help_text = "Разрешает управлять пользователями и открывать административные разделы."
+        self.fields["is_active"].label = "Активен"
+        self.fields["is_active"].help_text = "Неактивный пользователь не сможет войти в систему."
+        self.fields["password1"].label = "Пароль"
+        self.fields["password2"].label = "Подтверждение пароля"
+        self.fields["is_active"].initial = True
+        self.fields["curator_code"].choices = [("", "Не назначать")] + [
+            (curator.code, f"{curator.code} — {curator.display_name}")
+            for curator in CuratorAccount.objects.order_by("code")
+        ]
+        self.fields["curator_code"].help_text = "Если пользователь является куратором, выберите его код из Excel."
+
+    def clean_curator_code(self):
+        curator_code = self.cleaned_data.get("curator_code", "")
+        if not curator_code:
+            return ""
+        try:
+            curator = CuratorAccount.objects.select_related("user").get(code=curator_code)
+        except CuratorAccount.DoesNotExist:
+            raise forms.ValidationError("Выбранный куратор не найден.")
+        if curator.user_id:
+            raise forms.ValidationError(f"Куратор {curator.display_name} уже привязан к учётке {curator.user.username}.")
+        return curator_code
+
+
+class StaffPasswordChangeForm(SetPasswordForm):
+    def __init__(self, user, *args, **kwargs):
+        super().__init__(user, *args, **kwargs)
+        self.fields["new_password1"].label = "Новый пароль"
+        self.fields["new_password2"].label = "Подтверждение нового пароля"
+
+
+class CuratorAccountForm(forms.ModelForm):
+    class Meta:
+        model = CuratorAccount
+        fields = ("user",)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        User = get_user_model()
+        self.fields["user"].label = "Учётка пользователя"
+        self.fields["user"].queryset = User.objects.filter(is_active=True).order_by("username")
+        self.fields["user"].required = False
+        self.fields["user"].empty_label = "Не назначена"
+
+
 class StatusThresholdForm(forms.ModelForm):
     class Meta:
         model = StatusThreshold
@@ -43,6 +105,7 @@ class StatusThresholdForm(forms.ModelForm):
             "regularity_analysis_days",
             "regularity_allowed_gap_days",
             "regularity_exceedance_limit",
+            "docs_anomaly_large_increase",
         ]
 
     def __init__(self, *args, **kwargs):
@@ -61,6 +124,8 @@ class StatusThresholdForm(forms.ModelForm):
         self.fields["regularity_allowed_gap_days"].help_text = "Можно оставить пустым, тогда используется зеленый порог."
         self.fields["regularity_exceedance_limit"].label = "Сколько превышений считать нерегулярностью"
         self.fields["regularity_exceedance_limit"].help_text = "Минимальное количество превышений нормы для оценки «нерегулярно»."
+        self.fields["docs_anomaly_large_increase"].label = "Крупный прирост документов"
+        self.fields["docs_anomaly_large_increase"].help_text = "Диагностический порог для блока аномалий документов. Не влияет на цветовой статус и регулярность."
 
     def clean(self):
         cleaned = super().clean()
@@ -71,6 +136,7 @@ class StatusThresholdForm(forms.ModelForm):
         analysis_days = cleaned.get("regularity_analysis_days")
         allowed_gap = cleaned.get("regularity_allowed_gap_days")
         exceedance_limit = cleaned.get("regularity_exceedance_limit")
+        docs_anomaly_large_increase = cleaned.get("docs_anomaly_large_increase")
 
         if green is not None and green <= 0:
             self.add_error("green_max_days", "Зеленый порог должен быть положительным.")
@@ -92,6 +158,8 @@ class StatusThresholdForm(forms.ModelForm):
             self.add_error("regularity_allowed_gap_days", "Допустимый перерыв должен быть положительным.")
         if exceedance_limit is not None and exceedance_limit < 1:
             self.add_error("regularity_exceedance_limit", "Количество превышений должно быть не меньше 1.")
+        if docs_anomaly_large_increase is not None and docs_anomaly_large_increase <= 0:
+            self.add_error("docs_anomaly_large_increase", "Порог крупного прироста должен быть положительным.")
         return cleaned
 
 
