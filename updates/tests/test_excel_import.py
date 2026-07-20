@@ -6,7 +6,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from updates.excel_importer import import_excel_content
-from updates.models import ClientChangeLog, ClientDistribution, ClientPresenceHistory, ImportBatch, ImportIssue, XmlImport
+from updates.models import ClientChangeLog, ClientDistribution, ClientPresenceHistory, IgnoredDistributionNumber, ImportBatch, ImportIssue, XmlImport
 
 
 HEADERS = [
@@ -135,6 +135,29 @@ class ExcelImportTests(TestCase):
         self.assertEqual(batch.warning_items, 1)
         self.assertEqual(ClientDistribution.objects.filter(distr_no="2445").count(), 2)
         self.assertTrue(ImportIssue.objects.filter(issue_type="duplicate_distr_no").exists())
+
+    def test_excel_row_with_multiple_distribution_numbers_creates_separate_distributions(self):
+        batch = import_excel_content(
+            workbook_bytes(
+                [
+                    ["30097;30465", "Multi Distr Client", "123", "Contact", "Note", "16", "multi@example.com", "", ""],
+                ]
+            ),
+            "clients.xlsx",
+            mode="partial",
+        )
+
+        self.assertEqual(batch.success_items, 2)
+        self.assertEqual(batch.summary["rows_read"], 1)
+        self.assertEqual(batch.summary["rows_imported"], 2)
+        self.assertEqual(set(ClientDistribution.objects.values_list("distr_no", flat=True)), {"30097", "30465"})
+        for distribution in ClientDistribution.objects.order_by("distr_no"):
+            self.assertEqual(distribution.raw_distr_no, "30097;30465")
+            self.assertEqual(distribution.client_title, "Multi Distr Client")
+            self.assertEqual(distribution.phone, "123")
+            self.assertEqual(distribution.contact_name, "Contact")
+            self.assertEqual(distribution.email, "multi@example.com")
+        self.assertTrue(ImportIssue.objects.filter(issue_type="multiple_distr_no").exists())
 
     def test_repeated_duplicate_import_does_not_create_extra_duplicate_copies(self):
         content = workbook_bytes(
@@ -319,3 +342,19 @@ class ExcelImportTests(TestCase):
         self.assertEqual(xml_import.distribution, placeholder)
         self.assertEqual(xml_import.match_status, XmlImport.MatchStatus.MATCHED)
         self.assertTrue(ClientChangeLog.objects.filter(distribution=placeholder, field_name="excel_placeholder_linked").exists())
+
+    def test_excel_import_clears_ignored_unmatched_distribution_number(self):
+        IgnoredDistributionNumber.objects.create(
+            distr_no="9999",
+            reason="Удален неопознанный дистрибутив без клиента",
+        )
+
+        import_excel_content(
+            workbook_bytes([["9999", "Real Client", "123", "Contact", "Note", "16", "real@example.com", "", ""]]),
+            "clients.xlsx",
+            mode="full",
+            today=date(2026, 7, 16),
+        )
+
+        self.assertFalse(IgnoredDistributionNumber.objects.filter(distr_no="9999").exists())
+        self.assertTrue(ClientDistribution.objects.filter(distr_no="9999", client_title="Real Client").exists())

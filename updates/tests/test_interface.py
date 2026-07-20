@@ -3,11 +3,14 @@ from io import BytesIO
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.db import connection
+from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from openpyxl import load_workbook
 
-from updates.models import ClientChangeLog, ClientDistribution, CuratorAccount, ImportBatch, UpdateEvent, XmlImport
+from updates.models import ClientChangeLog, ClientDistribution, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, UpdateEvent, XmlImport
 from updates.tests.test_xml_import import xml_bytes
 
 
@@ -54,6 +57,160 @@ class InterfaceTests(TestCase):
                 response = self.client.get(url)
                 self.assertEqual(response.status_code, 200)
 
+    def test_review_issues_flags_suspicious_merged_distribution_number(self):
+        self.client.login(username="tester", password="password")
+        ClientDistribution.objects.create(distr_no="3009730465", client_title="Merged Number Client")
+
+        response = self.client.get(reverse("review_issues"), {"type": "suspicious_distr_no"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Подозрительный Distr no.")
+        self.assertContains(response, "3009730465")
+        self.assertContains(response, "30097 + 30465")
+        self.assertContains(response, "Merged Number Client")
+
+    def test_review_issues_shows_xml_without_client_placeholder(self):
+        self.client.login(username="tester", password="password")
+        ClientDistribution.objects.create(
+            distr_no="9999",
+            raw_distr_no="9999",
+            client_title="Дистрибутив без клиента 9999",
+            is_placeholder=True,
+        )
+
+        response = self.client.get(reverse("review_issues"), {"type": "xml_without_client"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "XML без клиента")
+        self.assertContains(response, "9999")
+        self.assertContains(response, "Удалить")
+
+    def test_placeholder_distribution_can_be_deleted_without_deleting_xml_log(self):
+        self.client.login(username="tester", password="password")
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        distribution = ClientDistribution.objects.create(
+            distr_no="9999",
+            raw_distr_no="9999",
+            client_title="Дистрибутив без клиента 9999",
+            is_placeholder=True,
+        )
+        xml_import = XmlImport.objects.create(
+            batch=batch,
+            distribution=distribution,
+            source_filename="CONS#7_009999.XML",
+            file_distr_no="9999",
+            xml_distr_no="9999",
+            match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND,
+        )
+
+        response = self.client.post(reverse("delete_placeholder_distribution", args=[distribution.pk]))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(ClientDistribution.objects.filter(pk=distribution.pk).exists())
+        self.assertTrue(IgnoredDistributionNumber.objects.filter(distr_no="9999").exists())
+        xml_import.refresh_from_db()
+        self.assertIsNone(xml_import.distribution)
+
+    def test_duplicate_placeholder_can_be_deleted_from_review_issue(self):
+        self.client.login(username="tester", password="password")
+        ClientDistribution.objects.create(distr_no="30465", client_title="Real Client")
+        placeholder = ClientDistribution.objects.create(
+            distr_no="30465",
+            raw_distr_no="30465",
+            client_title="Дистрибутив без клиента 30465",
+            is_placeholder=True,
+        )
+
+        response = self.client.get(reverse("review_issues"), {"type": "duplicate_distr_no"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Дубликат Distr no.")
+        self.assertContains(response, f'action="{reverse("delete_placeholder_distribution", args=[placeholder.pk])}"')
+        self.assertContains(response, "Удалить")
+
+    def test_duplicate_without_xml_history_can_be_deleted_from_review_issue_by_staff(self):
+        staff_user = get_user_model().objects.create_user(username="admin", password="password", is_staff=True)
+        keep = ClientDistribution.objects.create(distr_no="30283", client_title="Main Client")
+        duplicate = ClientDistribution.objects.create(distr_no="30283", client_title="Wrong Duplicate")
+        self.client.force_login(staff_user)
+
+        response = self.client.get(reverse("review_issues"), {"type": "duplicate_distr_no"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, f'action="{reverse("delete_erroneous_distribution", args=[duplicate.pk])}"')
+        self.assertContains(response, "Удалить ошибочный дубль")
+        self.assertContains(response, keep.client_title)
+
+    def test_duplicate_with_xml_history_has_no_erroneous_delete_button_in_review_issue(self):
+        staff_user = get_user_model().objects.create_user(username="admin", password="password", is_staff=True)
+        keep = ClientDistribution.objects.create(distr_no="30283", client_title="Main Client")
+        duplicate_with_xml = ClientDistribution.objects.create(distr_no="30283", client_title="Has XML")
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        XmlImport.objects.create(
+            batch=batch,
+            distribution=duplicate_with_xml,
+            source_filename="CONS#7_030283.XML",
+            file_distr_no="30283",
+            xml_distr_no="30283",
+            match_status=XmlImport.MatchStatus.MATCHED,
+        )
+        self.client.force_login(staff_user)
+
+        response = self.client.get(reverse("review_issues"), {"type": "duplicate_distr_no"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, f'action="{reverse("delete_erroneous_distribution", args=[keep.pk])}"')
+        self.assertNotContains(response, f'action="{reverse("delete_erroneous_distribution", args=[duplicate_with_xml.pk])}"')
+
+    def test_staff_can_delete_erroneous_distribution_without_xml_history(self):
+        staff_user = get_user_model().objects.create_user(username="admin", password="password", is_staff=True)
+        distribution = ClientDistribution.objects.create(distr_no="2238", client_title="Erroneous Excel")
+        self.client.force_login(staff_user)
+
+        detail = self.client.get(reverse("distribution_detail", args=[distribution.pk]))
+        self.assertContains(detail, "Удалить ошибочную запись")
+
+        response = self.client.post(reverse("delete_erroneous_distribution", args=[distribution.pk]))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(ClientDistribution.objects.filter(pk=distribution.pk).exists())
+        self.assertTrue(
+            ImportIssue.objects.filter(
+                issue_type="erroneous_excel_distribution_deleted",
+                source_ref="Distr no. 2238",
+            ).exists()
+        )
+
+    def test_erroneous_distribution_delete_is_hidden_and_blocked_when_xml_history_exists(self):
+        staff_user = get_user_model().objects.create_user(username="admin", password="password", is_staff=True)
+        distribution = ClientDistribution.objects.create(distr_no="2238", client_title="Has XML")
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        XmlImport.objects.create(
+            batch=batch,
+            distribution=distribution,
+            source_filename="CONS#7_002238.XML",
+            file_distr_no="2238",
+            xml_distr_no="2238",
+            match_status=XmlImport.MatchStatus.MATCHED,
+        )
+        self.client.force_login(staff_user)
+
+        detail = self.client.get(reverse("distribution_detail", args=[distribution.pk]))
+        self.assertNotContains(detail, "Удалить ошибочную запись")
+        response = self.client.post(reverse("delete_erroneous_distribution", args=[distribution.pk]))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(ClientDistribution.objects.filter(pk=distribution.pk).exists())
+
+    def test_non_staff_cannot_delete_erroneous_distribution(self):
+        self.client.login(username="tester", password="password")
+        distribution = ClientDistribution.objects.create(distr_no="2238", client_title="Erroneous Excel")
+
+        response = self.client.post(reverse("delete_erroneous_distribution", args=[distribution.pk]))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(ClientDistribution.objects.filter(pk=distribution.pk).exists())
+
     def test_sidebar_uses_consistent_work_group_order_and_icons(self):
         self.client.login(username="tester", password="password")
 
@@ -82,6 +239,41 @@ class InterfaceTests(TestCase):
         self.assertEqual(response.status_code, 302)
         distribution.refresh_from_db()
         self.assertEqual(distribution.state, ClientDistribution.RecordState.ACTIVE)
+
+    def test_distribution_can_be_manually_archived_with_reason(self):
+        self.client.login(username="tester", password="password")
+        distribution = ClientDistribution.objects.create(distr_no="2445", client_title="Inactive Client")
+
+        response = self.client.post(
+            reverse("archive_distribution", args=[distribution.pk]),
+            {"reason": "non_payment", "note": "Отключен после уведомления"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        distribution.refresh_from_db()
+        self.assertEqual(distribution.state, ClientDistribution.RecordState.ARCHIVED)
+        self.assertIsNotNone(distribution.archived_at)
+        self.assertEqual(distribution.disappeared_at, timezone.localdate())
+        self.assertTrue(
+            distribution.presence_history.filter(
+                event_type="archived",
+                note__contains="Отключён за неуплату",
+            ).exists()
+        )
+
+    def test_archive_page_shows_manual_archive_reason(self):
+        self.client.login(username="tester", password="password")
+        distribution = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Inactive Client",
+            state=ClientDistribution.RecordState.ARCHIVED,
+        )
+        distribution.presence_history.create(event_type="archived", event_date=timezone.localdate(), note="Клиент отказался от сопровождения")
+
+        response = self.client.get(reverse("archive"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Клиент отказался от сопровождения")
 
     def test_distribution_export_returns_xlsx(self):
         self.client.login(username="tester", password="password")
@@ -118,6 +310,15 @@ class InterfaceTests(TestCase):
         self.assertNotIn("compliance", headers)
         self.assertNotIn("Соответствие эталону", headers)
 
+    @override_settings(DATA_UPLOAD_MAX_NUMBER_FILES=300)
+    def test_xml_import_page_shows_configured_file_limit(self):
+        self.client.login(username="tester", password="password")
+
+        response = self.client.get(reverse("xml_import"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "до 300 XML-файлов")
+
     def test_distribution_edit_normalizes_distribution_number(self):
         self.client.login(username="tester", password="password")
         distribution = ClientDistribution.objects.create(distr_no="2445", client_title="Client")
@@ -146,6 +347,305 @@ class InterfaceTests(TestCase):
         self.assertEqual(distribution.manual_distr_no, "2229")
         self.assertEqual(distribution.client_title, "Updated Client")
         self.assertTrue(ClientChangeLog.objects.filter(distribution=distribution, field_name="distr_no").exists())
+
+    def test_distribution_edit_splits_multiple_distribution_numbers(self):
+        self.client.login(username="tester", password="password")
+        distribution = ClientDistribution.objects.create(
+            distr_no="3009730465",
+            raw_distr_no="3009730465",
+            client_title="Merged Client",
+            phone="123",
+            contact_name="Contact",
+            email="merged@example.com",
+        )
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        xml_30097 = XmlImport.objects.create(
+            batch=batch,
+            source_filename="CONS#7_030097.XML",
+            file_distr_no="30097",
+            xml_distr_no="30097",
+            match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND,
+        )
+        xml_30465 = XmlImport.objects.create(
+            batch=batch,
+            source_filename="CONS#7_030465.XML",
+            file_distr_no="30465",
+            xml_distr_no="30465",
+            match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND,
+        )
+
+        response = self.client.post(
+            reverse("distribution_edit", args=[distribution.pk]),
+            {
+                "distr_no": "30097;30465",
+                "client_title": "Merged Client",
+                "phone": "123",
+                "contact_name": "Contact",
+                "special": "",
+                "curator_code": "",
+                "curator_name": "",
+                "email": "merged@example.com",
+                "installation_date": "",
+                "payed_till": "",
+                "state": ClientDistribution.RecordState.ACTIVE,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        distribution.refresh_from_db()
+        self.assertEqual(distribution.distr_no, "30097")
+        self.assertEqual(distribution.raw_distr_no, "30097;30465")
+        extra = ClientDistribution.objects.get(distr_no="30465")
+        self.assertEqual(extra.client_title, "Merged Client")
+        self.assertEqual(extra.phone, "123")
+        xml_30097.refresh_from_db()
+        xml_30465.refresh_from_db()
+        self.assertEqual(xml_30097.distribution, distribution)
+        self.assertEqual(xml_30465.distribution, extra)
+        self.assertEqual(xml_30097.match_status, XmlImport.MatchStatus.MATCHED)
+        self.assertEqual(xml_30465.match_status, XmlImport.MatchStatus.MATCHED)
+
+    def test_distribution_edit_reuses_placeholder_when_splitting_second_number(self):
+        self.client.login(username="tester", password="password")
+        source = ClientDistribution.objects.create(distr_no="30097", client_title="Real Client", phone="123")
+        placeholder = ClientDistribution.objects.create(
+            distr_no="30465",
+            raw_distr_no="30465",
+            client_title="Дистрибутив без клиента 30465",
+            is_placeholder=True,
+        )
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        xml_import = XmlImport.objects.create(
+            batch=batch,
+            distribution=placeholder,
+            source_filename="CONS#7_030465.XML",
+            file_distr_no="30465",
+            xml_distr_no="30465",
+            match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND,
+        )
+
+        response = self.client.post(
+            reverse("distribution_edit", args=[source.pk]),
+            {
+                "distr_no": "30097;30465",
+                "client_title": "Real Client",
+                "phone": "123",
+                "contact_name": "",
+                "special": "",
+                "curator_code": "",
+                "curator_name": "",
+                "email": "",
+                "installation_date": "",
+                "payed_till": "",
+                "state": ClientDistribution.RecordState.ACTIVE,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(ClientDistribution.objects.filter(distr_no="30465").count(), 1)
+        placeholder.refresh_from_db()
+        xml_import.refresh_from_db()
+        self.assertFalse(placeholder.is_placeholder)
+        self.assertEqual(placeholder.client_title, "Real Client")
+        self.assertEqual(placeholder.phone, "123")
+        self.assertEqual(xml_import.distribution, placeholder)
+        self.assertEqual(xml_import.match_status, XmlImport.MatchStatus.MATCHED)
+
+    def test_distribution_edit_reuses_primary_placeholder_when_splitting_merged_number(self):
+        self.client.login(username="tester", password="password")
+        merged = ClientDistribution.objects.create(
+            distr_no="3009730465",
+            raw_distr_no="3009730465",
+            client_title="PAS SIA",
+            phone="27082878",
+            contact_name="Žans Krotovs",
+            curator_code="10",
+            curator_name="Tatjana",
+            email="info@pas.lv",
+        )
+        first_placeholder = ClientDistribution.objects.create(
+            distr_no="30097",
+            raw_distr_no="30097",
+            client_title="Дистрибутив без клиента 30097",
+            is_placeholder=True,
+        )
+        second_placeholder = ClientDistribution.objects.create(
+            distr_no="30465",
+            raw_distr_no="30465",
+            client_title="Дистрибутив без клиента 30465",
+            is_placeholder=True,
+        )
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        xml_30097 = XmlImport.objects.create(
+            batch=batch,
+            distribution=first_placeholder,
+            source_filename="CONS#7_030097.XML",
+            file_distr_no="30097",
+            xml_distr_no="30097",
+            match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND,
+        )
+        xml_30465 = XmlImport.objects.create(
+            batch=batch,
+            distribution=second_placeholder,
+            source_filename="CONS#7_030465.XML",
+            file_distr_no="30465",
+            xml_distr_no="30465",
+            match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND,
+        )
+
+        response = self.client.post(
+            reverse("distribution_edit", args=[merged.pk]),
+            {
+                "distr_no": "30097;30465",
+                "client_title": "PAS SIA",
+                "phone": "27082878",
+                "contact_name": "Žans Krotovs",
+                "special": "",
+                "curator_code": "10",
+                "curator_name": "Tatjana",
+                "email": "info@pas.lv",
+                "installation_date": "",
+                "payed_till": "",
+                "state": ClientDistribution.RecordState.ACTIVE,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(ClientDistribution.objects.filter(pk=merged.pk).exists())
+        first_placeholder.refresh_from_db()
+        second_placeholder.refresh_from_db()
+        xml_30097.refresh_from_db()
+        xml_30465.refresh_from_db()
+        self.assertFalse(first_placeholder.is_placeholder)
+        self.assertFalse(second_placeholder.is_placeholder)
+        self.assertEqual(first_placeholder.client_title, "PAS SIA")
+        self.assertEqual(second_placeholder.client_title, "PAS SIA")
+        self.assertEqual(first_placeholder.raw_distr_no, "30097;30465")
+        self.assertEqual(xml_30097.distribution, first_placeholder)
+        self.assertEqual(xml_30465.distribution, second_placeholder)
+        self.assertEqual(ClientDistribution.objects.filter(distr_no="30097").count(), 1)
+        self.assertEqual(ClientDistribution.objects.filter(distr_no="30465").count(), 1)
+
+    def test_placeholder_can_pull_data_from_existing_client(self):
+        self.client.login(username="tester", password="password")
+        source = ClientDistribution.objects.create(
+            distr_no="30097",
+            client_title="Real Client",
+            phone="123",
+            email="real@example.com",
+            distribution_version="Сетевой (5)",
+            package_net_count="5",
+            package_technol_type="REG",
+            tech_processor="Source CPU",
+            tech_memory="Source RAM",
+            tech_windows="Source Windows",
+            tech_info_source_filename="CONS#7_030097.XML",
+        )
+        placeholder = ClientDistribution.objects.create(
+            distr_no="30465",
+            raw_distr_no="30465",
+            client_title="Дистрибутив без клиента 30465",
+            is_placeholder=True,
+            distribution_version="Сетевой (50)",
+            package_net_count="50",
+            package_technol_type="FLS",
+            tech_processor="Placeholder CPU",
+            tech_memory="Placeholder RAM",
+            tech_windows="Placeholder Windows",
+            tech_info_source_filename="CONS#7_030465.XML",
+        )
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        xml_import = XmlImport.objects.create(
+            batch=batch,
+            distribution=placeholder,
+            source_filename="CONS#7_030465.XML",
+            file_distr_no="30465",
+            xml_distr_no="30465",
+            match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND,
+        )
+
+        response = self.client.post(reverse("link_placeholder_distribution", args=[placeholder.pk]), {"source_distribution": source.pk})
+
+        self.assertEqual(response.status_code, 302)
+        placeholder.refresh_from_db()
+        xml_import.refresh_from_db()
+        self.assertFalse(placeholder.is_placeholder)
+        self.assertEqual(placeholder.client_title, "Real Client")
+        self.assertEqual(placeholder.phone, "123")
+        self.assertEqual(placeholder.email, "real@example.com")
+        self.assertEqual(placeholder.distribution_version, "Сетевой (50)")
+        self.assertEqual(placeholder.package_net_count, "50")
+        self.assertEqual(placeholder.package_technol_type, "FLS")
+        self.assertEqual(placeholder.tech_processor, "Placeholder CPU")
+        self.assertEqual(placeholder.tech_memory, "Placeholder RAM")
+        self.assertEqual(placeholder.tech_windows, "Placeholder Windows")
+        self.assertEqual(placeholder.tech_info_source_filename, "CONS#7_030465.XML")
+        self.assertEqual(xml_import.distribution, placeholder)
+        self.assertEqual(xml_import.match_status, XmlImport.MatchStatus.MATCHED)
+
+    def test_linked_placeholder_offers_and_applies_merged_number_cleanup(self):
+        self.client.login(username="tester", password="password")
+        merged = ClientDistribution.objects.create(distr_no="3009730465", client_title="PAS SIA", phone="27082878")
+        source = ClientDistribution.objects.create(distr_no="30465", client_title="PAS SIA", phone="27082878")
+        placeholder = ClientDistribution.objects.create(distr_no="30097", client_title="Дистрибутив без клиента 30097", is_placeholder=True)
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        xml_import = XmlImport.objects.create(
+            batch=batch,
+            distribution=placeholder,
+            source_filename="CONS#7_030097.XML",
+            file_distr_no="30097",
+            xml_distr_no="30097",
+            match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND,
+        )
+
+        self.client.post(reverse("link_placeholder_distribution", args=[placeholder.pk]), {"source_distribution": source.pk})
+        detail = self.client.get(reverse("distribution_detail", args=[placeholder.pk]))
+
+        self.assertContains(detail, "Возможная склейка Distr no.")
+        self.assertContains(detail, "3009730465 → 30097 + 30465")
+
+        response = self.client.post(reverse("split_merged_distribution", args=[placeholder.pk, merged.pk]))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(ClientDistribution.objects.filter(pk=merged.pk).exists())
+        self.assertEqual(ClientDistribution.objects.filter(distr_no="30097").count(), 1)
+        self.assertEqual(ClientDistribution.objects.filter(distr_no="30465").count(), 1)
+        xml_import.refresh_from_db()
+        self.assertEqual(xml_import.distribution_id, placeholder.pk)
+
+    def test_placeholder_edit_page_has_link_to_existing_client_action(self):
+        self.client.login(username="tester", password="password")
+        placeholder = ClientDistribution.objects.create(distr_no="30097", client_title="Дистрибутив без клиента 30097", is_placeholder=True)
+
+        response = self.client.get(reverse("distribution_edit", args=[placeholder.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Связать с клиентом")
+
+    def test_distribution_edit_accepts_multiple_email_addresses(self):
+        self.client.login(username="tester", password="password")
+        distribution = ClientDistribution.objects.create(distr_no="2445", client_title="Client")
+
+        response = self.client.post(
+            reverse("distribution_edit", args=[distribution.pk]),
+            {
+                "distr_no": "2445",
+                "client_title": "Client",
+                "phone": "+371 12345678; +371 87654321",
+                "contact_name": "Contact",
+                "special": "",
+                "curator_code": "16",
+                "curator_name": "Inna",
+                "email": "first@example.com; second@example.lv",
+                "installation_date": "",
+                "payed_till": "",
+                "state": ClientDistribution.RecordState.ACTIVE,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        distribution.refresh_from_db()
+        self.assertEqual(distribution.email, "first@example.com; second@example.lv")
 
     def test_distribution_edit_rejects_non_numeric_distribution_number(self):
         self.client.login(username="tester", password="password")
@@ -424,8 +924,85 @@ class InterfaceTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "sort=client")
         self.assertContains(response, "sort=distr")
+        self.assertContains(response, "sort=contact")
+        self.assertContains(response, "sort=phone")
+        self.assertContains(response, "sort=email")
         self.assertNotContains(response, "Соответствие эталону")
         self.assertNotContains(response, "sort=compliance")
+        self.assertNotContains(response, "Макс. перерыв")
+        self.assertNotContains(response, "Превышений")
+
+    def test_distribution_list_and_detail_show_distribution_version_and_technical_info(self):
+        self.client.login(username="tester", password="password")
+        distribution = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Client",
+            distribution_version="Сетевой (5)",
+            tech_processor="Pentium CPU",
+            tech_memory="3017 МБ",
+            tech_windows="Windows 7",
+            tech_ms_office="MS Office 2019",
+            tech_browser="Google Chrome",
+            tech_email_client="Outlook",
+            tech_base_path=r"C:\Baltikon\\",
+            tech_receive_dir=r"C:\Baltikon\RECEIVE\\",
+            tech_temp_dir=r"C:\Users\HP\AppData\Local\Temp\\",
+        )
+
+        list_response = self.client.get(reverse("distribution_list"))
+        detail_response = self.client.get(reverse("distribution_detail", args=[distribution.pk]))
+
+        self.assertContains(list_response, "Сетевой (5)")
+        self.assertContains(detail_response, "Версия дистрибутива")
+        self.assertContains(detail_response, "Pentium CPU")
+        self.assertContains(detail_response, "3017 МБ")
+        self.assertContains(detail_response, "Windows 7")
+        self.assertContains(detail_response, "MS Office 2019")
+        self.assertContains(detail_response, "Google Chrome")
+        self.assertContains(detail_response, "Outlook")
+        self.assertContains(detail_response, r"C:\Baltikon\\")
+
+    def test_distribution_tables_show_only_network_versions(self):
+        self.client.login(username="tester", password="password")
+        ClientDistribution.objects.create(distr_no="2445", client_title="Network", distribution_version="Сетевой (5)")
+        ClientDistribution.objects.create(distr_no="2446", client_title="Local", distribution_version="Несетевой")
+
+        response = self.client.get(reverse("distribution_list"))
+
+        self.assertContains(response, "Сетевой (5)")
+        self.assertNotContains(response, "Несетевой")
+
+    def test_distribution_table_builds_rows_with_bounded_query_count(self):
+        self.client.login(username="tester", password="password")
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        for index in range(12):
+            distr_no = str(3000 + index)
+            distribution = ClientDistribution.objects.create(distr_no=distr_no, client_title=f"Client {index}")
+            xml_import = XmlImport.objects.create(
+                batch=batch,
+                distribution=distribution,
+                source_filename=f"CONS#7_{distr_no.zfill(6)}.XML",
+                file_distr_no=distr_no,
+                xml_distr_no=distr_no,
+                match_status=XmlImport.MatchStatus.MATCHED,
+            )
+            for offset, event_date in enumerate([date(2026, 1, 1), date(2026, 3, 1), date(2026, 5, 1)]):
+                UpdateEvent.objects.create(
+                    distr_no=distr_no,
+                    xml_import=xml_import,
+                    source_slot=f"u{offset + 1}",
+                    event_date=event_date,
+                    event_time=time(10, 0),
+                    docs=1000 + offset,
+                    kind="I",
+                    complect="mono",
+                )
+
+        with CaptureQueriesContext(connection) as captured:
+            response = self.client.get(reverse("distribution_list"), {"regularity": "regular"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertLessEqual(len(captured), 16)
 
     def test_dashboard_operational_headers_have_sort_links(self):
         self.client.login(username="tester", password="password")
@@ -468,5 +1045,7 @@ class InterfaceTests(TestCase):
         self.assertContains(response, "Состав портфеля по текущему статусу обновления")
         self.assertContains(response, "Самые срочные клиенты")
         self.assertContains(response, "Матрица")
+        self.assertContains(response, "Срок оплаты как контекст")
+        self.assertNotContains(response, "Аномалии количества документов")
         self.assertNotContains(response, "kindChart")
         self.assertNotContains(response, "Статистика по I/P/R")

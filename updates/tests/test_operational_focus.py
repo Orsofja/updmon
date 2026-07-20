@@ -219,6 +219,23 @@ class RegularityInterfaceTests(TestCase):
         self.assertContains(response, "Максимальный перерыв")
         self.assertContains(response, "Превышений нормы")
 
+    def test_dashboard_irregular_table_shows_contact_columns(self):
+        self.client.login(username="tester", password="password")
+        distribution = self.distribution_with_dates("3151", "Contact Irregular", [120, 80, 40])
+        distribution.contact_name = "Contact Person"
+        distribution.phone = "+371 12345678"
+        distribution.email = "first@example.com; second@example.lv"
+        distribution.save(update_fields=["contact_name", "phone", "email"])
+
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertContains(response, "Контакт")
+        self.assertContains(response, "Телефон")
+        self.assertContains(response, "E-mail")
+        self.assertContains(response, "Contact Person")
+        self.assertContains(response, "+371 12345678")
+        self.assertContains(response, "first@example.com; second@example.lv")
+
     def test_dashboard_attention_empty_state_is_compact_and_clear(self):
         self.client.login(username="tester", password="password")
         self.distribution_with_dates("3201", "Green Client", [20, 10, 1])

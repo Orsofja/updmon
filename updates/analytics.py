@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -9,7 +10,7 @@ from urllib.parse import urlencode
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import ClientDistribution, CuratorAccount, DistributionStatusSnapshot, StatusSnapshot, StatusThreshold, UpdateEvent
+from .models import ClientDistribution, CuratorAccount, DistributionStatusSnapshot, StatusSnapshot, StatusThreshold, UpdateEvent, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity, format_decimal
 from .status_engine import get_update_status
 
@@ -30,6 +31,13 @@ STATUS_FILTERS = {
     "gray": {"color": "gray"},
 }
 REGULARITY_ORDER = ["regular", "irregular", "insufficient_history"]
+CHART_COLOR_VARS = {
+    "red": "var(--red)",
+    "orange": "var(--orange)",
+    "yellow": "var(--yellow)",
+    "green": "var(--green)",
+    "gray": "var(--nodata-chart)",
+}
 
 
 @dataclass(frozen=True)
@@ -62,6 +70,25 @@ def css_percentage(count: int, total: int) -> str:
     return f"{value:g}%"
 
 
+def chart_color_var(color: str) -> str:
+    return CHART_COLOR_VARS.get(color, "var(--primary)")
+
+
+def donut_gradient(items: list[dict]) -> str:
+    total = sum(item["count"] for item in items)
+    if not total:
+        return "var(--surface-soft)"
+
+    parts = []
+    current = 0.0
+    visible_items = [item for item in items if item["count"]]
+    for index, item in enumerate(visible_items):
+        start = current
+        current = 100.0 if index == len(visible_items) - 1 else current + (item["count"] * 100 / total)
+        parts.append(f"{item['chart_color']} {start:.3f}% {current:.3f}%")
+    return f"conic-gradient({', '.join(parts)})"
+
+
 def analytics_scope(user, requested_curator: str = "") -> AnalyticsScope:
     is_admin = bool(user.is_staff or user.is_superuser)
     available_curators = [
@@ -92,17 +119,19 @@ def scoped_distributions(scope: AnalyticsScope):
 def build_portfolio_rows(rows: list[dict], *, curator_code: str = "") -> list[dict]:
     total = len(rows)
     counts = Counter(row["status"].color for row in rows)
-    return [
+    result = [
         {
             "key": color,
             "label": STATUS_LABELS[color],
             "count": counts[color],
             "percent": percentage(counts[color], total),
             "percent_width": css_percentage(counts[color], total),
+            "chart_color": chart_color_var(color),
             "href": distribution_url(curator=curator_code, **STATUS_FILTERS[color]),
         }
         for color in STATUS_ORDER
     ]
+    return result
 
 
 def build_distribution_context(queryset, *, today: date, thresholds: StatusThreshold) -> list[dict]:
@@ -122,12 +151,26 @@ def build_curator_comparison(today: date, thresholds: StatusThreshold) -> list[d
             today=today,
             thresholds=thresholds,
         )
+        total = len(rows)
+        attention = sum(1 for row in rows if row["status"].color in {"red", "orange"})
+        irregular = sum(1 for row in rows if row["regularity"].classification == "irregular")
+        without_xml = sum(
+            1
+            for row in rows
+            if row["distribution"].distr_no
+            and not XmlImport.objects.filter(xml_distr_no=row["distribution"].distr_no).exists()
+        )
         comparison.append(
             {
                 "code": curator.code,
                 "label": curator.display_name,
-                "total": len(rows),
+                "total": total,
                 "portfolio": build_portfolio_rows(rows, curator_code=curator.code),
+                "attention": attention,
+                "attention_percent": percentage(attention, total),
+                "irregular": irregular,
+                "without_xml": without_xml,
+                "href": distribution_url(curator=curator.code),
             }
         )
     return comparison
@@ -145,6 +188,58 @@ def build_urgent_clients(rows: list[dict], curator_code: str = "") -> list[dict]
     for row in urgent:
         row["href"] = distribution_url(q=row["distribution"].distr_no, curator=curator_code)
     return urgent[:25]
+
+
+def build_sos_duration(rows: list[dict], thresholds: StatusThreshold, curator_code: str = "") -> list[dict]:
+    sos_rows = []
+    for row in rows:
+        if row["status"].color != "red" or row["status"].days_without_update is None:
+            continue
+        days_in_sos = max(1, row["status"].days_without_update - thresholds.orange_max_days)
+        sos_rows.append({**row, "days_in_sos": days_in_sos, "href": distribution_url(q=row["distribution"].distr_no, curator=curator_code)})
+    sos_rows.sort(key=lambda row: (-row["days_in_sos"], row["distribution"].client_title))
+    return sos_rows[:25]
+
+
+def build_without_xml(rows: list[dict], curator_code: str = "") -> dict:
+    items = [row for row in rows if row["distribution"].distr_no and not XmlImport.objects.filter(xml_distr_no=row["distribution"].distr_no).exists()]
+    items.sort(key=lambda row: (row["distribution"].curator_name or row["distribution"].curator_code or "", row["distribution"].client_title))
+    for row in items:
+        row["href"] = distribution_url(q=row["distribution"].distr_no, curator=curator_code)
+    return {"count": len(items), "href": distribution_url(view="without_xml", curator=curator_code), "rows": items[:12]}
+
+
+def normalized_client_key(title: str) -> str:
+    text = (title or "").casefold()
+    text = re.sub(r"\b(sia|as|ооо|oü|ltd|limited)\b", "", text)
+    text = re.sub(r"[^0-9a-zа-яё]+", " ", text, flags=re.IGNORECASE)
+    return " ".join(text.split())
+
+
+def build_multi_distribution_groups(rows: list[dict], curator_code: str = "") -> list[dict]:
+    grouped = defaultdict(list)
+    for row in rows:
+        key = normalized_client_key(row["distribution"].client_title)
+        if key:
+            grouped[key].append(row)
+    result = []
+    for items in grouped.values():
+        distr_nos = sorted({item["distribution"].distr_no for item in items if item["distribution"].distr_no})
+        if len(distr_nos) < 2:
+            continue
+        title = items[0]["distribution"].client_title or "Без названия"
+        statuses = Counter(item["status"].color for item in items)
+        result.append(
+            {
+                "client_title": title,
+                "count": len(distr_nos),
+                "distr_nos": ", ".join(distr_nos),
+                "status_summary": ", ".join(f"{STATUS_LABELS[color]}: {statuses[color]}" for color in STATUS_ORDER if statuses[color]),
+                "href": distribution_url(q=title, curator=curator_code),
+            }
+        )
+    result.sort(key=lambda item: (-item["count"], item["client_title"]))
+    return result[:25]
 
 
 def build_status_regularity_matrix(rows: list[dict], curator_code: str = "") -> list[dict]:
@@ -196,7 +291,7 @@ def build_gap_buckets(rows: list[dict], thresholds: StatusThreshold, curator_cod
                 and (bucket["max"] is None or row["status"].days_without_update <= bucket["max"])
             )
             href = distribution_url(days_min=bucket["min"], days_max=bucket["max"], curator=curator_code)
-        result.append({**bucket, "count": count, "percent": percentage(count, total), "percent_width": css_percentage(count, total), "href": href})
+        result.append({**bucket, "count": count, "percent": percentage(count, total), "percent_width": css_percentage(count, total), "chart_color": chart_color_var(bucket["color"]), "href": href})
     return result
 
 
@@ -209,6 +304,7 @@ def build_status_dynamics(scope: AnalyticsScope) -> dict:
     else:
         snapshots = snapshots.none()
     snapshots = list(snapshots)
+
     return {
         "has_data": len(snapshots) >= 2,
         "points": [
@@ -263,6 +359,117 @@ def build_status_transitions(scope: AnalyticsScope) -> dict:
     return {"has_data": True, "from": previous_date, "to": current_date, "rows": rows}
 
 
+def scoped_distribution_snapshots(scope: AnalyticsScope):
+    snapshots = DistributionStatusSnapshot.objects.all().order_by("snapshot_date", "distribution_id")
+    if scope.curator_code:
+        snapshots = snapshots.filter(curator_code=scope.curator_code)
+    elif not scope.is_admin:
+        snapshots = snapshots.none()
+    return snapshots
+
+
+def build_new_risks(scope: AnalyticsScope) -> dict:
+    snapshots = scoped_distribution_snapshots(scope)
+    dates = list(snapshots.values_list("snapshot_date", flat=True).distinct().order_by("snapshot_date"))
+    if len(dates) < 2:
+        return {"has_data": False, "rows": []}
+    previous_date, current_date = dates[-2], dates[-1]
+    previous = {item.distribution_id: item for item in snapshots.filter(snapshot_date=previous_date)}
+    current = snapshots.filter(snapshot_date=current_date, color__in=["red", "orange"]).select_related("distribution")
+    rows = []
+    for item in current:
+        old = previous.get(item.distribution_id)
+        if old and old.color not in {"red", "orange"}:
+            rows.append(
+                {
+                    "distribution": item.distribution,
+                    "from_label": STATUS_LABELS.get(old.color, old.color),
+                    "to_label": STATUS_LABELS.get(item.color, item.color),
+                    "days_without_update": item.days_without_update,
+                    "href": distribution_url(q=item.distr_no, curator=scope.curator_code),
+                }
+            )
+    rows.sort(key=lambda row: (0 if row["to_label"] == "SOS" else 1, -(row["days_without_update"] or 0), row["distribution"].client_title))
+    return {"has_data": True, "from": previous_date, "to": current_date, "rows": rows[:25]}
+
+
+def build_returned_to_green(scope: AnalyticsScope) -> dict:
+    snapshots = scoped_distribution_snapshots(scope)
+    dates = list(snapshots.values_list("snapshot_date", flat=True).distinct().order_by("snapshot_date"))
+    if len(dates) < 2:
+        return {"has_data": False, "rows": []}
+    previous_date, current_date = dates[-2], dates[-1]
+    previous = {item.distribution_id: item for item in snapshots.filter(snapshot_date=previous_date)}
+    current = snapshots.filter(snapshot_date=current_date, color="green").select_related("distribution")
+    rows = []
+    for item in current:
+        old = previous.get(item.distribution_id)
+        if old and old.color != "green":
+            rows.append(
+                {
+                    "distribution": item.distribution,
+                    "from_label": STATUS_LABELS.get(old.color, old.color),
+                    "href": distribution_url(q=item.distr_no, curator=scope.curator_code),
+                }
+            )
+    rows.sort(key=lambda row: row["distribution"].client_title)
+    return {"has_data": True, "from": previous_date, "to": current_date, "rows": rows[:25]}
+
+
+def build_repeated_failures(scope: AnalyticsScope) -> dict:
+    snapshots = list(scoped_distribution_snapshots(scope).select_related("distribution"))
+    by_distribution = defaultdict(list)
+    for snapshot in snapshots:
+        by_distribution[snapshot.distribution_id].append(snapshot)
+    rows = []
+    for items in by_distribution.values():
+        items.sort(key=lambda item: item.snapshot_date)
+        failures = 0
+        previous_color = None
+        for item in items:
+            if previous_color == "green" and item.color in {"yellow", "orange", "red"}:
+                failures += 1
+            previous_color = item.color
+        if failures >= 2:
+            distribution = items[-1].distribution
+            rows.append(
+                {
+                    "distribution": distribution,
+                    "failures": failures,
+                    "current_label": STATUS_LABELS.get(items[-1].color, items[-1].color),
+                    "href": distribution_url(q=distribution.distr_no, curator=scope.curator_code),
+                }
+            )
+    rows.sort(key=lambda row: (-row["failures"], row["distribution"].client_title))
+    return {"has_data": bool(snapshots), "rows": rows[:25]}
+
+
+def build_curator_load(today: date, thresholds: StatusThreshold) -> list[dict]:
+    result = []
+    for curator in CuratorAccount.objects.order_by("code"):
+        rows = build_distribution_context(
+            ClientDistribution.objects.exclude(state=ClientDistribution.RecordState.ARCHIVED).filter(curator_code=curator.code),
+            today=today,
+            thresholds=thresholds,
+        )
+        total = len(rows)
+        attention = sum(1 for row in rows if row["status"].color in {"red", "orange"})
+        irregular = sum(1 for row in rows if row["regularity"].classification == "irregular")
+        without_xml = sum(1 for row in rows if row["distribution"].distr_no and not XmlImport.objects.filter(xml_distr_no=row["distribution"].distr_no).exists())
+        result.append(
+            {
+                "label": curator.display_name,
+                "total": total,
+                "attention": attention,
+                "attention_percent": percentage(attention, total),
+                "irregular": irregular,
+                "without_xml": without_xml,
+                "href": distribution_url(curator=curator.code),
+            }
+        )
+    return result
+
+
 def build_docs_anomalies(queryset, threshold: int) -> list[dict]:
     anomalies = []
     for distr_no in queryset.exclude(distr_no="").values_list("distr_no", flat=True):
@@ -304,6 +511,8 @@ def build_analytics(user, requested_curator: str = "", today: date | None = None
     sufficient_rows = [row for row in rows if row["regularity"].average_interval_days is not None]
     average_interval = round(mean(row["regularity"].average_interval_days for row in sufficient_rows), 1) if sufficient_rows else None
     max_interval = max(row["regularity"].max_interval_days for row in sufficient_rows if row["regularity"].max_interval_days is not None) if sufficient_rows else None
+    portfolio = build_portfolio_rows(rows, curator_code=scope.curator_code)
+    gap_buckets = build_gap_buckets(rows, thresholds, curator_code=scope.curator_code)
 
     return {
         "scope": scope,
@@ -312,14 +521,23 @@ def build_analytics(user, requested_curator: str = "", today: date | None = None
         "average_interval_display": format_decimal(average_interval) if average_interval is not None else None,
         "max_interval": max_interval,
         "interval_distribution_count": len(sufficient_rows),
-        "portfolio": build_portfolio_rows(rows, curator_code=scope.curator_code),
+        "portfolio": portfolio,
+        "portfolio_donut": donut_gradient(portfolio),
         "curator_comparison": build_curator_comparison(today, thresholds) if scope.is_admin else [],
         "urgent_clients": build_urgent_clients(rows, curator_code=scope.curator_code),
+        "sos_duration": build_sos_duration(rows, thresholds, curator_code=scope.curator_code),
+        "new_risks": build_new_risks(scope),
+        "returned_to_green": build_returned_to_green(scope),
+        "repeated_failures": build_repeated_failures(scope),
         "matrix": build_status_regularity_matrix(rows, curator_code=scope.curator_code),
-        "gap_buckets": build_gap_buckets(rows, thresholds, curator_code=scope.curator_code),
+        "gap_buckets": gap_buckets,
+        "gap_donut": donut_gradient(gap_buckets),
         "status_dynamics": build_status_dynamics(scope),
         "transitions": build_status_transitions(scope),
         "docs_anomalies": build_docs_anomalies(queryset, thresholds.docs_anomaly_large_increase),
         "docs_anomaly_threshold": thresholds.docs_anomaly_large_increase,
         "payed_context": build_payed_context(rows, today=today, curator_code=scope.curator_code),
+        "without_xml": build_without_xml(rows, curator_code=scope.curator_code),
+        "multi_distribution_groups": build_multi_distribution_groups(rows, curator_code=scope.curator_code),
+        "curator_load": build_curator_load(today, thresholds) if scope.is_admin and not scope.curator_code else [],
     }

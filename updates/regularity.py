@@ -94,9 +94,18 @@ def calculate_regularity(
 ) -> RegularityResult:
     today = today or timezone.localdate()
     thresholds = thresholds or StatusThreshold.current()
-    analysis_days, allowed_gap_days, exceedance_limit = regularity_settings(thresholds)
     dates = update_dates_for_distribution(distribution.distr_no, today=today, thresholds=thresholds)
+    return calculate_regularity_from_dates(dates, thresholds=thresholds)
 
+
+def calculate_regularity_from_dates(
+    dates: list[date],
+    *,
+    thresholds: StatusThreshold | None = None,
+) -> RegularityResult:
+    thresholds = thresholds or StatusThreshold.current()
+    analysis_days, allowed_gap_days, exceedance_limit = regularity_settings(thresholds)
+    dates = sorted(set(dates))
     if len(dates) < 3:
         return RegularityResult(
             classification="insufficient_history",

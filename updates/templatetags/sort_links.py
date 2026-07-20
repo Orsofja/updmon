@@ -21,3 +21,8 @@ def sort_indicator(request, key, param="sort"):
     if current == f"-{key}":
         return "▼"
     return ""
+
+
+@register.filter
+def table_distribution_version(value):
+    return value if value in {"Сетевой (1)", "Сетевой (5)", "Сетевой (50)"} else ""

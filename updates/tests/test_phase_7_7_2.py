@@ -165,6 +165,61 @@ class Phase772AnalyticsTests(TestCase):
         self.assertEqual(analytics["payed_context"]["expired"]["count"], 1)
         self.assertEqual(analytics["payed_context"]["active"]["count"], 1)
 
+    def test_new_risks_returned_to_green_and_repeated_failures_use_status_snapshots(self):
+        risk = self.distribution("6101", "New Risk")
+        returned = self.distribution("6102", "Returned")
+        repeated = self.distribution("6103", "Repeated Failure")
+        snapshot_rows = [
+            (self.today - timedelta(days=3), repeated, "green"),
+            (self.today - timedelta(days=2), repeated, "yellow"),
+            (self.today - timedelta(days=1), risk, "green"),
+            (self.today - timedelta(days=1), returned, "red"),
+            (self.today - timedelta(days=1), repeated, "green"),
+            (self.today, risk, "orange"),
+            (self.today, returned, "green"),
+            (self.today, repeated, "red"),
+        ]
+        for snapshot_date, distribution, color in snapshot_rows:
+            DistributionStatusSnapshot.objects.create(
+                snapshot_date=snapshot_date,
+                distribution=distribution,
+                distr_no=distribution.distr_no,
+                curator_code=distribution.curator_code,
+                color=color,
+                regularity="insufficient_history",
+                days_without_update=80 if color in {"red", "orange"} else 5,
+            )
+
+        analytics = build_analytics(self.admin, today=self.today)
+
+        self.assertIn(risk, {row["distribution"] for row in analytics["new_risks"]["rows"]})
+        self.assertEqual(analytics["returned_to_green"]["rows"][0]["distribution"], returned)
+        self.assertEqual(analytics["repeated_failures"]["rows"][0]["distribution"], repeated)
+        self.assertEqual(analytics["repeated_failures"]["rows"][0]["failures"], 2)
+
+    def test_without_xml_curator_load_and_multi_distribution_groups(self):
+        no_xml = self.distribution("6201", "Without XML")
+        with_xml = self.distribution("6202", "With XML")
+        self.distribution("6203", "Shared Client")
+        self.distribution("6204", "Shared Client")
+        XmlImport.objects.create(
+            batch=self.batch,
+            distribution=with_xml,
+            source_filename="CONS#7_006202.XML",
+            file_distr_no="6202",
+            xml_distr_no="6202",
+            match_status=XmlImport.MatchStatus.MATCHED,
+        )
+        self.event(no_xml.distr_no, 80)
+
+        analytics = build_analytics(self.admin, today=self.today)
+
+        self.assertGreaterEqual(analytics["without_xml"]["count"], 3)
+        self.assertTrue(any(row["distribution"] == no_xml for row in analytics["without_xml"]["rows"]))
+        self.assertTrue(any(row["client_title"] == "Shared Client" and row["count"] == 2 for row in analytics["multi_distribution_groups"]))
+        inna_load = next(row for row in analytics["curator_load"] if row["label"] == "Inna")
+        self.assertGreaterEqual(inna_load["without_xml"], 3)
+
     def test_distribution_working_views_and_filter_labels(self):
         self.client.force_login(self.admin)
         self.make_irregular("7001", "Irregular Attention")

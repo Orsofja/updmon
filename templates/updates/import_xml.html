@@ -6,6 +6,7 @@
 {% block content %}
 <h1>Импорт XML дистрибутивов</h1>
 <p class="page-subtitle">Можно выбрать один или несколько XML-файлов. Ошибка одного файла не остановит остальные.</p>
+<p class="technical-note">Текущий лимит: до {{ max_files }} XML-файлов за один импорт.</p>
 <form method="post" enctype="multipart/form-data" class="panel" style="max-width: 720px;">
     {% csrf_token %}
     {{ form.non_field_errors }}

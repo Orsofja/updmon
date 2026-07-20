@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}Связать Distr no. {{ distribution.distr_no }}{% endblock %}
+{% block page_title %}Связать XML без клиента{% endblock %}
+
+{% block content %}
+<h1>Distr no. {{ distribution.distr_no }}</h1>
+<p class="page-subtitle">Выберите существующего клиента. Эта карточка будет заполнена его данными, а импортированные XML, снимки и события останутся привязаны к этому Distr no.</p>
+
+<form method="get" class="panel filters-panel" style="max-width: 720px;">
+    <div class="filters">
+        <label>Поиск клиента<br><input type="search" name="q" value="{{ q }}" placeholder="Название, Distr no., контакт или e-mail"></label>
+        <div class="actions">
+            <button type="submit">Найти</button>
+            <a class="button secondary" href="{% url 'link_placeholder_distribution' distribution.pk %}">Сбросить</a>
+        </div>
+    </div>
+</form>
+
+<form method="post" class="panel" style="max-width: 720px;">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    {% for field in form %}
+        <p>
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {{ field.errors }}
+        </p>
+    {% endfor %}
+    <div class="actions" style="margin-top: var(--space-5);">
+        <button type="submit">Подтянуть данные клиента</button>
+        <a class="button secondary" href="{% url 'distribution_detail' distribution.pk %}">Отмена</a>
+    </div>
+</form>
+{% endblock %}

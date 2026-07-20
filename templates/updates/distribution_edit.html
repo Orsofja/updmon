@@ -25,6 +25,9 @@
         {% if is_create %}
             <a class="button secondary" href="{% url 'distribution_list' %}">Отмена</a>
         {% else %}
+            {% if distribution.is_placeholder %}
+                <a class="button secondary" href="{% url 'link_placeholder_distribution' distribution.pk %}">Связать с клиентом</a>
+            {% endif %}
             <a class="button secondary" href="{% url 'distribution_detail' distribution.pk %}">Отмена</a>
         {% endif %}
     </div>

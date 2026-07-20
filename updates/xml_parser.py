@@ -43,12 +43,29 @@ class ParsedBankSnapshot:
 
 
 @dataclass(frozen=True)
+class ParsedTechnicalInfo:
+    processor: str = ""
+    memory: str = ""
+    windows: str = ""
+    ms_office: str = ""
+    browser: str = ""
+    email_client: str = ""
+    base_path: str = ""
+    receive_dir: str = ""
+    temp_dir: str = ""
+    net_count: str = ""
+    technol_type: str = ""
+    distribution_version: str = ""
+
+
+@dataclass(frozen=True)
 class ParsedXml:
     file_distr_no: str
     xml_distr_no: str
     raw_json: dict
     bank_snapshot: ParsedBankSnapshot | None
     update_events: list[ParsedUpdateEvent]
+    technical_info: ParsedTechnicalInfo
 
 
 class XmlParseError(ValueError):
@@ -77,11 +94,13 @@ def parse_xml_bytes(content: bytes, filename: str) -> ParsedXml:
             raw_json=raw_json,
             bank_snapshot=None,
             update_events=[],
+            technical_info=parse_technical_info(root),
         )
 
     xml_distr_no = normalize_distribution_no(rlaw.attrib.get("nDistr"))
     bank_snapshot = parse_bank_snapshot(rlaw, xml_distr_no)
     update_events = parse_update_events(rlaw, xml_distr_no)
+    technical_info = parse_technical_info(root)
 
     return ParsedXml(
         file_distr_no=extract_distr_no_from_filename(filename),
@@ -89,6 +108,7 @@ def parse_xml_bytes(content: bytes, filename: str) -> ParsedXml:
         raw_json=raw_json,
         bank_snapshot=bank_snapshot,
         update_events=update_events,
+        technical_info=technical_info,
     )
 
 
@@ -189,6 +209,54 @@ def parse_update_events(rlaw: ElementTree.Element, distr_no: str) -> list[Parsed
         )
 
     return events
+
+
+def parse_technical_info(root: ElementTree.Element) -> ParsedTechnicalInfo:
+    tech_info = root.find("./tech_info")
+    package_item = next(iter(root.findall("./package/*")), None)
+    net_count = (package_item.attrib.get("netCount", "") if package_item is not None else "").strip()
+    technol_type = (package_item.attrib.get("technolType", "") if package_item is not None else "").strip()
+    return ParsedTechnicalInfo(
+        processor=child_text(tech_info, "./Processors/Name"),
+        memory=format_memory(child_text(tech_info, "./RAM")),
+        windows=child_text(tech_info, "./OS/Name"),
+        ms_office=child_text(tech_info, "./Office"),
+        browser=child_text(tech_info, "./Browser"),
+        email_client=child_text(tech_info, "./MailAgent"),
+        base_path=child_text(tech_info, "./BaseDir/Path"),
+        receive_dir=child_text(tech_info, "./ReceiveDir/Path"),
+        temp_dir=child_text(tech_info, "./ConsTmpDir/Path"),
+        net_count=net_count,
+        technol_type=technol_type,
+        distribution_version=distribution_version_label(net_count, technol_type),
+    )
+
+
+def child_text(parent: ElementTree.Element | None, path: str) -> str:
+    if parent is None:
+        return ""
+    child = parent.find(path)
+    return (child.text or "").strip() if child is not None else ""
+
+
+def format_memory(value: str) -> str:
+    raw = (value or "").strip()
+    parsed = parse_int(raw)
+    if parsed is None:
+        return raw
+    return f"{parsed} МБ"
+
+
+def distribution_version_label(net_count: str, technol_type: str) -> str:
+    if technol_type == "FLS":
+        return "Флэш-версия"
+    if net_count == "0":
+        return "Несетевой"
+    if net_count == "1":
+        return "1-п сетевой"
+    if net_count:
+        return f"Сетевой ({net_count})"
+    return ""
 
 
 def parse_int(value: str | None) -> int | None:

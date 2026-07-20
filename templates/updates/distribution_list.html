@@ -103,6 +103,9 @@
                 <th class="col-distr"><a class="sort-link" href="{% sort_url request 'distr' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' %}</span></a></th>
                 <th class="col-short"><a class="sort-link" href="{% sort_url request 'curator' %}">Куратор <span class="sort-indicator">{% sort_indicator request 'curator' %}</span></a></th>
                 <th class="col-date"><a class="sort-link" href="{% sort_url request 'last_update' %}">Последнее обновление <span class="sort-indicator">{% sort_indicator request 'last_update' %}</span></a></th>
+                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'email' %}">E-mail <span class="sort-indicator">{% sort_indicator request 'email' %}</span></a></th>
+                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'contact' %}">Контакт <span class="sort-indicator">{% sort_indicator request 'contact' %}</span></a></th>
+                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'phone' %}">Телефон <span class="sort-indicator">{% sort_indicator request 'phone' %}</span></a></th>
                 <th class="col-short"><a class="sort-link" href="{% sort_url request 'days' %}">Дней без обновления <span class="sort-indicator">{% sort_indicator request 'days' %}</span></a></th>
                 <th class="col-wide"><a class="sort-link" href="{% sort_url request 'kind' %}">Последний способ <span class="sort-indicator">{% sort_indicator request 'kind' %}</span></a></th>
                 <th class="col-short"><a class="sort-link" href="{% sort_url request 'docs' %}">Документов <span class="sort-indicator">{% sort_indicator request 'docs' %}</span></a></th>
@@ -112,8 +115,6 @@
                 <th class="col-date"><a class="sort-link" href="{% sort_url request 'xml' %}">Последний XML <span class="sort-indicator">{% sort_indicator request 'xml' %}</span></a></th>
                 <th class="col-wide"><a class="sort-link" href="{% sort_url request 'regularity' %}">Регулярность <span class="sort-indicator">{% sort_indicator request 'regularity' %}</span></a></th>
                 <th class="col-short"><a class="sort-link" href="{% sort_url request 'avg_interval' %}">Средний интервал <span class="sort-indicator">{% sort_indicator request 'avg_interval' %}</span></a></th>
-                <th class="col-short"><a class="sort-link" href="{% sort_url request 'max_interval' %}">Макс. перерыв <span class="sort-indicator">{% sort_indicator request 'max_interval' %}</span></a></th>
-                <th class="col-short"><a class="sort-link" href="{% sort_url request 'exceedance' %}">Превышений <span class="sort-indicator">{% sort_indicator request 'exceedance' %}</span></a></th>
             </tr>
         </thead>
         <tbody>
@@ -121,9 +122,17 @@
                 <tr>
                     <td class="nowrap"><span class="status-badge {{ row.status.color }}"><span class="status-dot"></span>{{ row.status.label }}</span></td>
                     <td><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
-                    <td class="nowrap">{{ row.distribution.distr_no|default:"-" }}</td>
+                    <td class="nowrap">
+                        {{ row.distribution.distr_no|default:"-" }}
+                        {% with table_version=row.distribution.distribution_version|table_distribution_version %}
+                            {% if table_version %}<span class="cell-note">{{ table_version }}</span>{% endif %}
+                        {% endwith %}
+                    </td>
                     <td class="nowrap">{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
                     <td class="nowrap">{{ row.status.last_update_at|date:"d.m.Y H:i"|default:"-" }}</td>
+                    <td class="contact-cell">{{ row.distribution.email|default:"-" }}</td>
+                    <td>{{ row.distribution.contact_name|default:"-" }}</td>
+                    <td class="contact-cell">{{ row.distribution.phone|default:"-" }}</td>
                     <td class="nowrap">{{ row.status.days_without_update|default:"-" }}</td>
                     <td class="nowrap">{{ row.last_kind_label|default:"-" }}</td>
                     <td class="nowrap">{{ row.n_cat|default:"-" }}</td>
@@ -133,11 +142,9 @@
                     <td class="nowrap">{{ row.latest_xml.imported_at|date:"d.m.Y H:i"|default:"-" }}</td>
                     <td class="nowrap"><span class="kind-badge" title="{{ row.regularity.explanation }}">{{ row.regularity.label }}</span></td>
                     <td class="nowrap">{{ row.regularity.average_interval_display }}</td>
-                    <td class="nowrap">{{ row.regularity.max_interval_display }}</td>
-                    <td class="nowrap">{{ row.regularity.exceedance_count }}</td>
                 </tr>
             {% empty %}
-                <tr><td colspan="16">Нет записей</td></tr>
+                <tr><td colspan="17">Нет записей</td></tr>
             {% endfor %}
         </tbody>
     </table>

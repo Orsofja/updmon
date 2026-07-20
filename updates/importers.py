@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, ImportBatch, ImportIssue, StatusThreshold, UpdateEvent, XmlImport
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, IgnoredDistributionNumber, ImportBatch, ImportIssue, UpdateEvent, XmlImport
 from .xml_parser import ParsedXml, XmlParseError, parse_xml_bytes
+
+STALE_UNMATCHED_XML_DAYS = 183
 
 
 def import_xml_content(content: bytes, filename: str, batch: ImportBatch | None = None, uploaded_by=None) -> XmlImport:
@@ -32,6 +35,7 @@ def import_xml_content(content: bytes, filename: str, batch: ImportBatch | None 
 
     with transaction.atomic():
         distribution, match_status = match_distribution(parsed)
+        unmatched_policy = unmatched_xml_policy(parsed, match_status)
         xml_import = XmlImport.objects.create(
             batch=batch,
             distribution=distribution,
@@ -43,50 +47,65 @@ def import_xml_content(content: bytes, filename: str, batch: ImportBatch | None 
         )
 
         warnings, errors = register_matching_issues(batch, parsed, filename, match_status)
-        if parsed.bank_snapshot is None:
-            _issue(batch, "error", filename, "bank_snapshot_missing", "В XML не найден элемент ib/RLAW398")
-            errors += 1
+        update_distribution_technical_info(distribution, parsed, xml_import)
+        if unmatched_policy == "ignored_deleted":
+            warnings += 1
+            _issue(
+                batch,
+                "warning",
+                filename,
+                "deleted_xml_without_client_ignored",
+                f"XML по Distr no. {parsed.xml_distr_no} проигнорирован: неопознанный дистрибутив ранее удален из рабочей базы",
+            )
+            added_events = 0
+            unmatched_status = "ignored_deleted"
+        elif unmatched_policy == "ignored_stale":
+            warnings += 1
+            _issue(
+                batch,
+                "warning",
+                filename,
+                "stale_xml_without_client_ignored",
+                f"XML по Distr no. {parsed.xml_distr_no} старше полугода и проигнорирован: клиент не найден",
+            )
+            added_events = 0
+            unmatched_status = "ignored_stale"
         else:
-            create_bank_snapshot(xml_import, parsed)
-            if parsed.bank_snapshot.violations:
+            if parsed.bank_snapshot is None:
+                _issue(batch, "error", filename, "bank_snapshot_missing", "В XML не найден элемент ib/RLAW398")
+                errors += 1
+            else:
+                create_bank_snapshot(xml_import, parsed)
+                if parsed.bank_snapshot.violations:
+                    warnings += 1
+                    _issue(
+                        batch,
+                        "warning",
+                        filename,
+                        "bank_integrity_violation",
+                        "; ".join(parsed.bank_snapshot.violations),
+                    )
+
+            added_events = add_update_events(xml_import, parsed)
+            unmatched_status = handle_unmatched_xml_distribution(xml_import, parsed)
+            if unmatched_status == "active":
                 warnings += 1
                 _issue(
                     batch,
                     "warning",
                     filename,
-                    "bank_integrity_violation",
-                    "; ".join(parsed.bank_snapshot.violations),
+                    "xml_without_client_placeholder",
+                    f"XML по Distr no. {parsed.xml_distr_no} добавлен как активный дистрибутив без клиента",
                 )
-
-        added_events = add_update_events(xml_import, parsed)
-        unmatched_status = handle_unmatched_xml_distribution(xml_import, parsed)
-        if unmatched_status == "archived":
-            warnings += 1
-            _issue(
-                batch,
-                "warning",
-                filename,
-                "old_xml_without_client_archived",
-                f"XML по Distr no. {parsed.xml_distr_no} старше порога и добавлен в архив как дистрибутив без клиента",
-            )
-        elif unmatched_status == "active":
-            warnings += 1
-            _issue(
-                batch,
-                "warning",
-                filename,
-                "xml_without_client_placeholder",
-                f"XML по Distr no. {parsed.xml_distr_no} добавлен как активный дистрибутив без клиента",
-            )
-        elif unmatched_status == "no_valid_update_date":
-            warnings += 1
-            _issue(
-                batch,
-                "warning",
-                filename,
-                "xml_without_client_no_valid_update_date",
-                f"XML по Distr no. {parsed.xml_distr_no} не архивирован автоматически: нет корректной даты обновления",
-            )
+            elif unmatched_status == "no_valid_update_date":
+                warnings += 1
+                _issue(
+                    batch,
+                    "warning",
+                    filename,
+                    "xml_without_client_no_valid_update_date",
+                    f"XML по Distr no. {parsed.xml_distr_no} добавлен как активный дистрибутив без клиента: нет корректной даты обновления",
+                )
         batch.summary = {
             **batch.summary,
             "last_xml": filename,
@@ -96,6 +115,80 @@ def import_xml_content(content: bytes, filename: str, batch: ImportBatch | None 
 
     _finish_batch(batch, owns_batch, success=1 if errors == 0 else 0, warnings=warnings, errors=errors)
     return xml_import
+
+
+def technical_info_timestamp(parsed: ParsedXml, xml_import: XmlImport):
+    latest_event = max(
+        (
+            timezone.datetime.combine(event.date, event.time)
+            for event in parsed.update_events
+            if event.date and event.time
+        ),
+        default=None,
+    )
+    if latest_event is not None:
+        return timezone.make_aware(latest_event) if timezone.is_naive(latest_event) else latest_event
+    return xml_import.imported_at
+
+
+def update_distribution_technical_info(distribution: ClientDistribution | None, parsed: ParsedXml, xml_import: XmlImport) -> None:
+    if distribution is None:
+        return
+    info = parsed.technical_info
+    if not any(
+        [
+            info.processor,
+            info.memory,
+            info.windows,
+            info.ms_office,
+            info.browser,
+            info.email_client,
+            info.base_path,
+            info.receive_dir,
+            info.temp_dir,
+            info.net_count,
+            info.technol_type,
+            info.distribution_version,
+        ]
+    ):
+        return
+    source_timestamp = technical_info_timestamp(parsed, xml_import)
+    if distribution.tech_info_updated_at and source_timestamp < distribution.tech_info_updated_at:
+        return
+
+    distribution.distribution_version = info.distribution_version
+    distribution.package_net_count = info.net_count
+    distribution.package_technol_type = info.technol_type
+    distribution.tech_processor = info.processor
+    distribution.tech_memory = info.memory
+    distribution.tech_windows = info.windows
+    distribution.tech_ms_office = info.ms_office
+    distribution.tech_browser = info.browser
+    distribution.tech_email_client = info.email_client
+    distribution.tech_base_path = info.base_path
+    distribution.tech_receive_dir = info.receive_dir
+    distribution.tech_temp_dir = info.temp_dir
+    distribution.tech_info_source_filename = xml_import.source_filename
+    distribution.tech_info_updated_at = source_timestamp
+    distribution.save(
+        update_fields=[
+            "distribution_version",
+            "package_net_count",
+            "package_technol_type",
+            "tech_processor",
+            "tech_memory",
+            "tech_windows",
+            "tech_ms_office",
+            "tech_browser",
+            "tech_email_client",
+            "tech_base_path",
+            "tech_receive_dir",
+            "tech_temp_dir",
+            "tech_info_source_filename",
+            "tech_info_updated_at",
+            "updated_at",
+        ]
+    )
 
 
 def import_xml_path(path: str | Path, batch: ImportBatch | None = None, uploaded_by=None) -> XmlImport:
@@ -184,15 +277,28 @@ def add_update_events(xml_import: XmlImport, parsed: ParsedXml) -> int:
     return added
 
 
+def latest_xml_event_date(parsed: ParsedXml):
+    return max((event.date for event in parsed.update_events if event.date), default=None)
+
+
+def unmatched_xml_policy(parsed: ParsedXml, match_status: str) -> str:
+    if match_status != XmlImport.MatchStatus.CLIENT_NOT_FOUND or not parsed.xml_distr_no:
+        return ""
+    if IgnoredDistributionNumber.objects.filter(distr_no=parsed.xml_distr_no).exists():
+        return "ignored_deleted"
+    latest_event_date = latest_xml_event_date(parsed)
+    if latest_event_date and latest_event_date <= timezone.localdate() - timedelta(days=STALE_UNMATCHED_XML_DAYS):
+        return "ignored_stale"
+    return "review"
+
+
 def handle_unmatched_xml_distribution(xml_import: XmlImport, parsed: ParsedXml) -> str:
     if xml_import.match_status != XmlImport.MatchStatus.CLIENT_NOT_FOUND or not parsed.xml_distr_no:
         return ""
 
-    latest_event_date = max((event.date for event in parsed.update_events), default=None)
-    threshold = StatusThreshold.current()
+    latest_event_date = latest_xml_event_date(parsed)
     today = timezone.localdate()
-    should_archive = latest_event_date is not None and latest_event_date <= today - threshold.archive_after_delta
-    status = "archived" if should_archive else ("no_valid_update_date" if latest_event_date is None else "active")
+    status = "no_valid_update_date" if latest_event_date is None else "active"
 
     distribution, created = ClientDistribution.objects.get_or_create(
         distr_no=parsed.xml_distr_no,
@@ -201,9 +307,9 @@ def handle_unmatched_xml_distribution(xml_import: XmlImport, parsed: ParsedXml) 
             "excel_distr_no": "",
             "client_title": f"Дистрибутив без клиента {parsed.xml_distr_no}",
             "is_placeholder": True,
-            "state": ClientDistribution.RecordState.ARCHIVED if should_archive else ClientDistribution.RecordState.ACTIVE,
+            "state": ClientDistribution.RecordState.ACTIVE,
             "disappeared_at": latest_event_date,
-            "archived_at": timezone.now() if should_archive else None,
+            "archived_at": None,
         },
     )
 
@@ -215,11 +321,11 @@ def handle_unmatched_xml_distribution(xml_import: XmlImport, parsed: ParsedXml) 
         if distribution.raw_distr_no != parsed.xml_distr_no:
             distribution.raw_distr_no = parsed.xml_distr_no
             changed_fields.append("raw_distr_no")
-        if should_archive and distribution.state != ClientDistribution.RecordState.ARCHIVED:
-            distribution.state = ClientDistribution.RecordState.ARCHIVED
+        if distribution.state != ClientDistribution.RecordState.ACTIVE:
+            distribution.state = ClientDistribution.RecordState.ACTIVE
             changed_fields.append("state")
-        if should_archive and distribution.archived_at is None:
-            distribution.archived_at = timezone.now()
+        if distribution.archived_at is not None:
+            distribution.archived_at = None
             changed_fields.append("archived_at")
         if latest_event_date is not None and distribution.disappeared_at is None:
             distribution.disappeared_at = latest_event_date
@@ -229,11 +335,12 @@ def handle_unmatched_xml_distribution(xml_import: XmlImport, parsed: ParsedXml) 
 
     xml_import.distribution = distribution
     xml_import.save(update_fields=["distribution", "updated_at"])
+    update_distribution_technical_info(distribution, parsed, xml_import)
     if created:
         ClientPresenceHistory.objects.create(
             distribution=distribution,
             batch=xml_import.batch,
-            event_type=ClientPresenceHistory.EventType.ARCHIVED if should_archive else ClientPresenceHistory.EventType.SEEN,
+            event_type=ClientPresenceHistory.EventType.SEEN,
             event_date=today,
             note="Автоматически создан по XML без клиента",
         )

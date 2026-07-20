@@ -38,6 +38,17 @@ def get_update_status(
     today = today or timezone.localdate()
     thresholds = thresholds or StatusThreshold.current()
     latest = latest_update_event(distribution.distr_no)
+    return update_status_from_latest_event(latest, today=today, thresholds=thresholds)
+
+
+def update_status_from_latest_event(
+    latest: UpdateEvent | None,
+    *,
+    today: date | None = None,
+    thresholds: StatusThreshold | None = None,
+) -> UpdateStatus:
+    today = today or timezone.localdate()
+    thresholds = thresholds or StatusThreshold.current()
     if latest is None:
         return UpdateStatus(
             color="gray",

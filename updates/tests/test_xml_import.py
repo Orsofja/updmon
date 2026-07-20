@@ -1,7 +1,7 @@
 from django.test import TestCase
 
 from updates.importers import import_xml_content
-from updates.models import BankSnapshot, ClientDistribution, ImportIssue, UpdateEvent, XmlImport
+from updates.models import BankSnapshot, ClientDistribution, IgnoredDistributionNumber, ImportIssue, UpdateEvent, XmlImport
 from updates.xml_parser import extract_distr_no_from_filename, parse_xml_bytes
 
 
@@ -16,6 +16,18 @@ def xml_bytes(
     n6="0",
     compliance="=HOST",
     updates=None,
+    net_count="0",
+    technol_type="",
+    include_tech_info=False,
+    processor="Pentium CPU",
+    ram="3017",
+    windows="Windows 7 Professional Edition 64-bit Service Pack 1",
+    office="MS Office 2019",
+    browser="Google Chrome 109",
+    mail_agent="Outlook",
+    base_path=r"C:\Baltikon\\",
+    receive_dir=r"C:\Baltikon\RECEIVE\\",
+    temp_dir=r"C:\Users\HP\AppData\Local\Temp\\",
 ):
     if updates is None:
         updates = """
@@ -23,8 +35,27 @@ def xml_bytes(
             <u2 date="07.11.2025" time="11.18" sysdate="07.11.2025" docs="14040" kind="P" complect="mono" />
             <u3 date="07.11.2025" time="11.14" sysdate="07.11.2025" docs="13986" kind="R" complect="mono" />
         """
+    tech_xml = ""
+    if include_tech_info:
+        tech_xml = f"""
+    <tech_info>
+        <Processors><Name>{processor}</Name></Processors>
+        <RAM>{ram}</RAM>
+        <OS><Name>{windows}</Name></OS>
+        <ConsTmpDir><Path>{temp_dir}</Path></ConsTmpDir>
+        <ReceiveDir><Path>{receive_dir}</Path></ReceiveDir>
+        <BaseDir><Path>{base_path}</Path></BaseDir>
+        <Office>{office}</Office>
+        <Browser>{browser}</Browser>
+        <MailAgent>{mail_agent}</MailAgent>
+    </tech_info>
+    <package>
+        <RLAW398_7 distr="{distr_no}" comp="1" ric="398" netCount="{net_count}" technolType="{technol_type}" />
+    </package>
+        """
     xml = f"""<?xml version="1.0" encoding="windows-1251"?>
 <user_info>
+    {tech_xml}
     <ib>
         <RLAW398 nDistr="{distr_no}" nComp="1" directory="RLAW398" name="Латвийская Республика" nCat="{n_cat}" nTexts="{n_texts}" n3="{n3}" n4="{n4}" n5="{n5}" n6="{n6}" compliance="{compliance}">
             <updates>{updates}</updates>
@@ -100,6 +131,22 @@ class XmlParserTests(TestCase):
         self.assertIn("nCat не равно nTexts", parsed.bank_snapshot.violations)
         self.assertIn("n6 не равно 0", parsed.bank_snapshot.violations)
 
+    def test_parses_technical_info_and_distribution_version(self):
+        parsed = parse_xml_bytes(xml_bytes(include_tech_info=True, net_count="5"), "CONS#7_002445.XML")
+
+        self.assertEqual(parsed.technical_info.processor, "Pentium CPU")
+        self.assertEqual(parsed.technical_info.memory, "3017 МБ")
+        self.assertEqual(parsed.technical_info.windows, "Windows 7 Professional Edition 64-bit Service Pack 1")
+        self.assertEqual(parsed.technical_info.base_path, r"C:\Baltikon\\")
+        self.assertEqual(parsed.technical_info.receive_dir, r"C:\Baltikon\RECEIVE\\")
+        self.assertEqual(parsed.technical_info.temp_dir, r"C:\Users\HP\AppData\Local\Temp\\")
+        self.assertEqual(parsed.technical_info.distribution_version, "Сетевой (5)")
+
+    def test_flash_technology_overrides_net_count_version(self):
+        parsed = parse_xml_bytes(xml_bytes(include_tech_info=True, net_count="0", technol_type="FLS"), "CONS#7_002445.XML")
+
+        self.assertEqual(parsed.technical_info.distribution_version, "Флэш-версия")
+
 
 class XmlImportTests(TestCase):
     def setUp(self):
@@ -114,6 +161,40 @@ class XmlImportTests(TestCase):
         self.assertEqual(xml_import.match_status, XmlImport.MatchStatus.MATCHED)
         self.assertEqual(BankSnapshot.objects.count(), 1)
         self.assertEqual(UpdateEvent.objects.count(), 3)
+
+    def test_import_updates_distribution_technical_info(self):
+        import_xml_content(xml_bytes(include_tech_info=True, net_count="1"), "CONS#7_002445.XML")
+
+        self.distribution.refresh_from_db()
+        self.assertEqual(self.distribution.distribution_version, "1-п сетевой")
+        self.assertEqual(self.distribution.package_net_count, "1")
+        self.assertEqual(self.distribution.tech_processor, "Pentium CPU")
+        self.assertEqual(self.distribution.tech_memory, "3017 МБ")
+        self.assertEqual(self.distribution.tech_windows, "Windows 7 Professional Edition 64-bit Service Pack 1")
+        self.assertEqual(self.distribution.tech_ms_office, "MS Office 2019")
+        self.assertEqual(self.distribution.tech_browser, "Google Chrome 109")
+        self.assertEqual(self.distribution.tech_email_client, "Outlook")
+        self.assertEqual(self.distribution.tech_base_path, r"C:\Baltikon\\")
+        self.assertEqual(self.distribution.tech_receive_dir, r"C:\Baltikon\RECEIVE\\")
+        self.assertEqual(self.distribution.tech_temp_dir, r"C:\Users\HP\AppData\Local\Temp\\")
+
+    def test_older_xml_does_not_overwrite_newer_technical_info(self):
+        newer = xml_bytes(
+            include_tech_info=True,
+            processor="New CPU",
+            updates='<u1 date="16.07.2026" time="13.37" sysdate="16.07.2026" docs="14387" kind="I" complect="mono" />',
+        )
+        older = xml_bytes(
+            include_tech_info=True,
+            processor="Old CPU",
+            updates='<u1 date="01.01.2026" time="10.00" sysdate="01.01.2026" docs="100" kind="I" complect="mono" />',
+        )
+
+        import_xml_content(newer, "CONS#7_002445.XML")
+        import_xml_content(older, "CONS#7_002445.XML")
+
+        self.distribution.refresh_from_db()
+        self.assertEqual(self.distribution.tech_processor, "New CPU")
 
     def test_repeated_import_does_not_duplicate_events(self):
         import_xml_content(xml_bytes(), "CONS#7_002445.XML")
@@ -191,7 +272,7 @@ class XmlImportTests(TestCase):
         self.assertEqual(xml_import.distribution, placeholder)
         self.assertTrue(ImportIssue.objects.filter(issue_type="client_not_found").exists())
 
-    def test_old_xml_without_client_creates_archived_placeholder(self):
+    def test_stale_xml_without_client_is_ignored_without_placeholder(self):
         xml_import = import_xml_content(
             xml_bytes(
                 distr_no="9999",
@@ -202,12 +283,13 @@ class XmlImportTests(TestCase):
             "CONS#7_009999.XML",
         )
 
-        distribution = ClientDistribution.objects.get(distr_no="9999")
         xml_import.refresh_from_db()
-        self.assertEqual(distribution.state, ClientDistribution.RecordState.ARCHIVED)
-        self.assertTrue(distribution.is_placeholder)
-        self.assertEqual(xml_import.distribution, distribution)
-        self.assertTrue(ImportIssue.objects.filter(issue_type="old_xml_without_client_archived").exists())
+        self.assertEqual(xml_import.match_status, XmlImport.MatchStatus.CLIENT_NOT_FOUND)
+        self.assertIsNone(xml_import.distribution)
+        self.assertFalse(ClientDistribution.objects.filter(distr_no="9999").exists())
+        self.assertEqual(BankSnapshot.objects.filter(distr_no="9999").count(), 0)
+        self.assertEqual(UpdateEvent.objects.filter(distr_no="9999").count(), 0)
+        self.assertTrue(ImportIssue.objects.filter(issue_type="stale_xml_without_client_ignored").exists())
 
     def test_recent_xml_without_client_creates_active_placeholder(self):
         xml_import = import_xml_content(
@@ -225,6 +307,30 @@ class XmlImportTests(TestCase):
         self.assertTrue(distribution.is_placeholder)
         self.assertEqual(xml_import.distribution, distribution)
         self.assertTrue(ImportIssue.objects.filter(issue_type="xml_without_client_placeholder").exists())
+
+    def test_deleted_unmatched_distribution_is_ignored_without_recreated_placeholder(self):
+        IgnoredDistributionNumber.objects.create(
+            distr_no="9999",
+            reason="Удален неопознанный дистрибутив без клиента",
+        )
+
+        xml_import = import_xml_content(
+            xml_bytes(
+                distr_no="9999",
+                updates="""
+                <u1 date="01.07.2026" time="10.00" sysdate="01.07.2026" docs="100" kind="I" complect="mono" />
+                """,
+            ),
+            "CONS#7_009999.XML",
+        )
+
+        xml_import.refresh_from_db()
+        self.assertEqual(xml_import.match_status, XmlImport.MatchStatus.CLIENT_NOT_FOUND)
+        self.assertIsNone(xml_import.distribution)
+        self.assertFalse(ClientDistribution.objects.filter(distr_no="9999").exists())
+        self.assertEqual(BankSnapshot.objects.filter(distr_no="9999").count(), 0)
+        self.assertEqual(UpdateEvent.objects.filter(distr_no="9999").count(), 0)
+        self.assertTrue(ImportIssue.objects.filter(issue_type="deleted_xml_without_client_ignored").exists())
 
     def test_xml_without_valid_update_date_creates_active_placeholder_for_review(self):
         xml_import = import_xml_content(

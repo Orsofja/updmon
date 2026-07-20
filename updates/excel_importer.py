@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from io import BytesIO
@@ -13,7 +14,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import ClientChangeLog, ClientDistribution, ClientPresenceHistory, ImportBatch, ImportIssue, XmlImport
+from .models import ClientChangeLog, ClientDistribution, ClientPresenceHistory, IgnoredDistributionNumber, ImportBatch, ImportIssue, XmlImport
 from .utils import normalize_distribution_no
 
 
@@ -21,6 +22,8 @@ CURATOR_NAMES = {
     "16": "Inna",
     "10": "Tatjana",
 }
+
+MULTI_DISTR_RE = re.compile(r"(?<!\d)\d{4,6}(?!\d)")
 
 COLUMN_ALIASES = {
     "distr no.": "distr_no",
@@ -80,8 +83,8 @@ def import_excel_content(
         import_rows = []
         for row in rows:
             raw_distr_no = clean_text(row.data.get("distr_no"))
-            distr_no = normalize_distribution_no(row.data.get("distr_no"))
-            if not distr_no:
+            distr_nos = excel_distribution_numbers(row.data.get("distr_no"))
+            if not distr_nos:
                 issue_type = "missing_distr_no" if not raw_distr_no else "invalid_distr_no"
                 description = "Строка Excel без Distr no. пропущена" if not raw_distr_no else f"Некорректный Distr no. '{raw_distr_no}' не является цифровым номером"
                 warnings += 1
@@ -95,8 +98,19 @@ def import_excel_content(
                 )
                 import_rows.append((row, "", False))
                 continue
-            distr_counts[distr_no] = distr_counts.get(distr_no, 0) + 1
-            import_rows.append((row, distr_no, True))
+            if len(distr_nos) > 1:
+                warnings += 1
+                _issue(
+                    batch,
+                    "info",
+                    f"row {row.row_number}",
+                    "multiple_distr_no",
+                    f"В строке Excel найдено несколько Distr no.: {', '.join(distr_nos)}",
+                    {"row_number": row.row_number, "raw_distr_no": raw_distr_no, "distr_nos": distr_nos},
+                )
+            for distr_no in distr_nos:
+                distr_counts[distr_no] = distr_counts.get(distr_no, 0) + 1
+                import_rows.append((row, distr_no, True))
 
         duplicate_distr_nos = {distr_no for distr_no, count in distr_counts.items() if count > 1}
         for distr_no in sorted(duplicate_distr_nos):
@@ -229,6 +243,20 @@ def normalize_header(value: object) -> str:
     return COLUMN_ALIASES.get(text, "")
 
 
+def excel_distribution_numbers(value: object) -> list[str]:
+    raw_value = clean_text(value)
+    if not raw_value:
+        return []
+
+    parts = MULTI_DISTR_RE.findall(raw_value)
+    if len(parts) >= 2:
+        normalized_parts = [normalize_distribution_no(part) for part in parts]
+        return list(dict.fromkeys(part for part in normalized_parts if part))
+
+    distr_no = normalize_distribution_no(value)
+    return [distr_no] if distr_no else []
+
+
 def upsert_distribution(
     row: ExcelRow,
     distr_no: str,
@@ -263,8 +291,10 @@ def upsert_distribution(
         )
         if existing_duplicate is not None:
             apply_excel_row(existing_duplicate, row_data)
+            IgnoredDistributionNumber.objects.filter(distr_no=distr_no).delete()
             return existing_duplicate
         distribution = ClientDistribution.objects.create(**row_data)
+        IgnoredDistributionNumber.objects.filter(distr_no=distr_no).delete()
         return distribution
 
     existing = (
@@ -273,9 +303,12 @@ def upsert_distribution(
         .first()
     )
     if existing is None:
-        return ClientDistribution.objects.create(**row_data)
+        distribution = ClientDistribution.objects.create(**row_data)
+        IgnoredDistributionNumber.objects.filter(distr_no=distr_no).delete()
+        return distribution
 
     apply_excel_row(existing, row_data)
+    IgnoredDistributionNumber.objects.filter(distr_no=distr_no).delete()
     return existing
 
 

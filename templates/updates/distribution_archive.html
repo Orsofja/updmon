@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block title %}Архивирование {{ distribution.distr_no|default:distribution.raw_distr_no }}{% endblock %}
+{% block page_title %}Архивирование клиента{% endblock %}
+
+{% block content %}
+<h1>{{ distribution.client_title|default:"Без названия" }}</h1>
+<p class="page-subtitle">Запись будет исключена из текущей аналитики и рабочих списков, но история XML и обновлений сохранится.</p>
+
+<form method="post" class="panel" style="max-width: 720px;">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <div class="grid">
+        {% for field in form %}
+            <div>
+                <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                {% if field.help_text %}<div class="technical-note">{{ field.help_text }}</div>{% endif %}
+                {{ field.errors }}
+            </div>
+        {% endfor %}
+    </div>
+    <div class="actions" style="margin-top: var(--space-5);">
+        <button type="submit" onclick="return confirm('Перенести запись в архив?');">Перенести в архив</button>
+        <a class="button secondary" href="{% url 'distribution_detail' distribution.pk %}">Отмена</a>
+    </div>
+</form>
+{% endblock %}

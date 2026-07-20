@@ -11,6 +11,8 @@
     <div class="metric"><span class="muted">Не указан Distr no.</span><strong>{{ counts.missing_distr_no }}</strong></div>
     <div class="metric"><span class="muted">Некорректный Distr no.</span><strong>{{ counts.invalid_distr_no }}</strong></div>
     <div class="metric"><span class="muted">Дубликаты Distr no.</span><strong>{{ counts.duplicate_distr_no }}</strong><div class="technical-note">клиентские записи</div></div>
+    <div class="metric"><span class="muted">Подозрительный Distr no.</span><strong>{{ counts.suspicious_distr_no }}</strong></div>
+    <div class="metric"><span class="muted">XML без клиента</span><strong>{{ counts.xml_without_client }}</strong></div>
     <div class="metric"><span class="muted">Неизвестный куратор</span><strong>{{ counts.unknown_curator }}</strong></div>
 </section>
 
@@ -32,7 +34,24 @@
                 <td><a class="table-link" href="{% url 'distribution_detail' item.distribution.pk %}">{{ item.distribution.client_title|default:"Без названия" }}</a></td>
                 <td class="nowrap">{{ item.distribution.distr_no|default:item.distribution.raw_distr_no|default:"-" }}</td>
                 <td>{{ item.description }}</td>
-                <td class="nowrap"><a class="button secondary compact" href="{% url 'distribution_edit' item.distribution.pk %}">Исправить</a></td>
+                <td class="nowrap">
+                    <a class="button secondary compact" href="{% url 'distribution_edit' item.distribution.pk %}">Исправить</a>
+                    {% if item.distribution.is_placeholder %}
+                        {% if item.issue_type == "xml_without_client" %}
+                            <a class="button secondary compact" href="{% url 'link_placeholder_distribution' item.distribution.pk %}">Связать</a>
+                        {% endif %}
+                        <form method="post" action="{% url 'delete_placeholder_distribution' item.distribution.pk %}" style="display:inline;" onsubmit="return confirm('Удалить дистрибутив без клиента из рабочей базы? XML-журналы сохранятся.');">
+                            {% csrf_token %}
+                            <button type="submit" class="secondary compact">Удалить</button>
+                        </form>
+                    {% endif %}
+                    {% if item.issue_type == "duplicate_distr_no" and item.can_delete_erroneous and request.user.is_staff %}
+                        <form method="post" action="{% url 'delete_erroneous_distribution' item.distribution.pk %}" style="display:inline;" onsubmit="return confirm('Удалить ошибочный дубль без XML-истории? Действие нельзя отменить.');">
+                            {% csrf_token %}
+                            <button type="submit" class="secondary compact danger">Удалить ошибочный дубль</button>
+                        </form>
+                    {% endif %}
+                </td>
             </tr>
         {% empty %}
             <tr><td colspan="5">Нет записей для проверки</td></tr>

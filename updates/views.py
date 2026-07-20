@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from datetime import timedelta
 from urllib.parse import urlencode
 
@@ -8,7 +9,9 @@ import openpyxl
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required, user_passes_test
+from django.conf import settings
 from django.core.paginator import Paginator
+from django.core.exceptions import TooManyFilesSent
 from django.db.models import Count
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -16,13 +19,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .analytics import build_analytics
-from .client_services import save_client_distribution_form
+from .client_services import link_placeholder_to_existing_client, save_client_distribution_form, split_merged_distribution_into_existing_client
 from .excel_importer import import_excel_content
-from .forms import ClientDistributionForm, CuratorAccountForm, ExcelImportForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, XmlImportForm
+from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, ExcelImportForm, LinkPlaceholderDistributionForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, XmlImportForm
 from .importers import import_xml_content
-from .models import BankSnapshot, ClientDistribution, CuratorAccount, ImportBatch, StatusThreshold, UpdateEvent, XmlImport
-from .regularity import REGULARITY_LABELS, calculate_regularity
-from .status_engine import get_update_status, restore_distribution, status_interval_labels
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, StatusThreshold, UpdateEvent, XmlImport
+from .regularity import REGULARITY_LABELS, calculate_regularity, calculate_regularity_from_dates
+from .status_engine import get_update_status, restore_distribution, status_interval_labels, update_status_from_latest_event
 
 
 KNOWN_CURATOR_CODES = {"10", "16"}
@@ -75,6 +78,8 @@ REVIEW_TYPE_LABELS = {
     "missing_distr_no": "Не указан Distr no.",
     "invalid_distr_no": "Некорректный Distr no.",
     "duplicate_distr_no": "Дубликаты",
+    "suspicious_distr_no": "Подозрительный Distr no.",
+    "xml_without_client": "XML без клиента",
     "unknown_curator": "Неизвестный куратор",
 }
 
@@ -99,14 +104,70 @@ def current_duplicate_distr_numbers() -> list[str]:
     )
 
 
+def is_plausible_single_distr_no(value: str) -> bool:
+    return (len(value) == 4 and value.startswith(("1", "2"))) or (len(value) == 5 and value.startswith(("3", "7")))
+
+
+def suspicious_distr_no_splits(value: str) -> list[list[str]]:
+    if not value.isdigit() or len(value) < 8:
+        return []
+
+    result: list[list[str]] = []
+
+    def walk(position: int, parts: list[str]) -> None:
+        if position == len(value):
+            if len(parts) >= 2:
+                result.append(parts.copy())
+            return
+        for size in (4, 5):
+            part = value[position : position + size]
+            if len(part) == size and is_plausible_single_distr_no(part):
+                parts.append(part)
+                walk(position + size, parts)
+                parts.pop()
+
+    walk(0, [])
+    return result
+
+
+def suspicious_distr_no_description(distribution: ClientDistribution, split: list[str]) -> str:
+    pieces = " + ".join(split)
+    matched_parts = [
+        part
+        for part in split
+        if XmlImport.objects.filter(xml_distr_no=part).exists() or UpdateEvent.objects.filter(distr_no=part).exists()
+    ]
+    xml_note = f" По возможным частям уже есть XML/история: {', '.join(matched_parts)}." if matched_parts else ""
+    return f"Номер {distribution.distr_no} похож на склейку нескольких Distr no.: {pieces}.{xml_note}"
+
+
 def review_row(issue_type: str, problem: str, description: str, distribution: ClientDistribution) -> dict:
     return {
         "issue_type": issue_type,
         "problem": problem,
         "description": description,
         "distribution": distribution,
+        "can_delete_erroneous": can_delete_erroneous_distribution(distribution),
         "source_ref": f"Excel, строка {distribution.last_excel_row}" if distribution.last_excel_row else "Excel",
     }
+
+
+def merged_distribution_candidates_for(distribution: ClientDistribution) -> list[dict]:
+    if not distribution.distr_no or distribution.is_placeholder:
+        return []
+    candidates = []
+    queryset = (
+        current_distributions()
+        .exclude(pk=distribution.pk)
+        .filter(distr_no__regex=r"^\d{8,}$", client_title=distribution.client_title)
+        .order_by("distr_no", "id")
+    )
+    for merged in queryset:
+        for split in suspicious_distr_no_splits(merged.distr_no):
+            if distribution.distr_no in split:
+                candidates.append({"distribution": merged, "parts": split, "parts_label": " + ".join(split)})
+                break
+    return candidates
 
 
 def current_review_rows() -> tuple[list[dict], dict[str, int]]:
@@ -115,6 +176,8 @@ def current_review_rows() -> tuple[list[dict], dict[str, int]]:
         "missing_distr_no": 0,
         "invalid_distr_no": 0,
         "duplicate_distr_no": 0,
+        "suspicious_distr_no": 0,
+        "xml_without_client": 0,
         "unknown_curator": 0,
     }
 
@@ -131,6 +194,38 @@ def current_review_rows() -> tuple[list[dict], dict[str, int]]:
         counts["duplicate_distr_no"] += duplicates.count()
         for distribution in duplicates:
             rows.append(review_row("duplicate_distr_no", "Дубликат Distr no.", f"Номер {distr_no} есть у нескольких записей.", distribution))
+
+    suspicious_distributions = (
+        current_distributions()
+        .exclude(distr_no="")
+        .filter(distr_no__regex=r"^\d{8,}$")
+        .order_by("distr_no", "client_title", "id")
+    )
+    for distribution in suspicious_distributions:
+        splits = suspicious_distr_no_splits(distribution.distr_no)
+        if not splits:
+            continue
+        counts["suspicious_distr_no"] += 1
+        rows.append(
+            review_row(
+                "suspicious_distr_no",
+                "Подозрительный Distr no.",
+                suspicious_distr_no_description(distribution, splits[0]),
+                distribution,
+            )
+        )
+
+    placeholders = current_distributions().filter(is_placeholder=True).order_by("distr_no", "client_title", "id")
+    for distribution in placeholders:
+        counts["xml_without_client"] += 1
+        rows.append(
+            review_row(
+                "xml_without_client",
+                "XML без клиента",
+                "По этому Distr no. импортирован XML, но клиент отсутствует в актуальной клиентской таблице.",
+                distribution,
+            )
+        )
 
     unknown_curators = (
         current_distributions()
@@ -305,6 +400,12 @@ def sort_attention_rows(rows, sort_key):
             return row["status"].days_without_update if row["status"].days_without_update is not None else -1
         if key == "curator":
             return distribution.curator_name or distribution.curator_code or ""
+        if key == "contact":
+            return distribution.contact_name or ""
+        if key == "phone":
+            return distribution.phone or ""
+        if key == "email":
+            return distribution.email or ""
         return distribution.client_title.lower()
 
     return sorted(rows, key=value, reverse=reverse)
@@ -350,10 +451,11 @@ def dashboard(request):
     rows_without_distr_no = current_distributions().filter(distr_no="", raw_distr_no="").count()
     rows_with_invalid_distr_no = current_distributions().filter(distr_no="").exclude(raw_distr_no="").count()
     duplicate_distr_no = len(current_duplicate_distr_numbers())
+    suspicious_distr_no = sum(1 for distribution in current_distributions().exclude(distr_no="").filter(distr_no__regex=r"^\d{8,}$") if suspicious_distr_no_splits(distribution.distr_no))
     unknown_curators = current_distributions().exclude(curator_code="").exclude(curator_code__in=KNOWN_CURATOR_CODES).count()
     without_xml = sum(1 for item in distributions if not XmlImport.objects.filter(xml_distr_no=item.distr_no).exists())
     bank_errors = BankSnapshot.objects.filter(integrity_status=BankSnapshot.IntegrityStatus.WARNING).count()
-    xml_without_client = XmlImport.objects.filter(match_status=XmlImport.MatchStatus.CLIENT_NOT_FOUND).count()
+    xml_without_client = current_distributions().filter(is_placeholder=True).count()
     curators = list(ClientDistribution.objects.exclude(curator_code="").values("curator_code", "curator_name").distinct().order_by("curator_code"))
     attention_curator = request.GET.get("attention_curator", "")
     attention_query = add_query(view="attention", curator=attention_curator)
@@ -387,6 +489,7 @@ def dashboard(request):
             {"title": "Без Distr no.", "count": rows_without_distr_no, "href": f"{reverse('review_issues')}?type=missing_distr_no"},
             {"title": "Некорректный номер", "count": rows_with_invalid_distr_no, "href": f"{reverse('review_issues')}?type=invalid_distr_no"},
             {"title": "Дубли номеров", "count": duplicate_distr_no, "href": f"{reverse('review_issues')}?type=duplicate_distr_no"},
+            {"title": "Подозрительные номера", "count": suspicious_distr_no, "href": f"{reverse('review_issues')}?type=suspicious_distr_no"},
             {"title": "Неизвестный куратор", "count": unknown_curators, "href": f"{reverse('review_issues')}?type=unknown_curator"},
         ],
     }
@@ -395,12 +498,13 @@ def dashboard(request):
 
 @login_required
 def distribution_list(request):
-    rows = build_distribution_rows(current_distributions(), request)
+    base_rows = build_distribution_rows(current_distributions(), request, apply_view=False)
+    view_counts = distribution_view_counts_from_rows(base_rows)
+    rows = filter_rows_by_view(base_rows, request.GET.get("view", ""))
     rows = sort_rows(rows, request.GET.get("sort", "client"))
     paginator = Paginator(rows, 25)
     page = paginator.get_page(request.GET.get("page"))
     curators = list(ClientDistribution.objects.exclude(curator_code="").values("curator_code", "curator_name").distinct().order_by("curator_code"))
-    view_counts = distribution_view_counts(request)
     return render(
         request,
         "updates/distribution_list.html",
@@ -510,7 +614,7 @@ def export_distributions(request):
     return response
 
 
-def build_distribution_rows(queryset, request=None, params=None):
+def build_distribution_rows(queryset, request=None, params=None, *, apply_view=True):
     today = timezone.localdate()
     thresholds = StatusThreshold.current()
     rows = []
@@ -528,11 +632,18 @@ def build_distribution_rows(queryset, request=None, params=None):
     days_min = params.get("days_min", "")
     days_max = params.get("days_max", "")
 
-    for distribution in queryset.order_by("client_title", "distr_no", "id"):
-        status = get_update_status(distribution, today=today, thresholds=thresholds)
-        regularity = calculate_regularity(distribution, today=today, thresholds=thresholds)
-        latest_snapshot = BankSnapshot.objects.filter(distr_no=distribution.distr_no).order_by("-created_at").first()
-        latest_xml = XmlImport.objects.filter(xml_distr_no=distribution.distr_no).order_by("-imported_at").first()
+    distributions = list(queryset.order_by("client_title", "distr_no", "id"))
+    distr_nos = sorted({distribution.distr_no for distribution in distributions if distribution.distr_no})
+    latest_events = latest_update_events_by_distr_no(distr_nos)
+    update_dates = update_dates_by_distr_no(distr_nos, today=today, thresholds=thresholds)
+    latest_snapshots = latest_bank_snapshots_by_distr_no(distr_nos)
+    latest_xml_imports = latest_xml_imports_by_distr_no(distr_nos)
+
+    for distribution in distributions:
+        status = update_status_from_latest_event(latest_events.get(distribution.distr_no), today=today, thresholds=thresholds)
+        regularity = calculate_regularity_from_dates(update_dates.get(distribution.distr_no, []), thresholds=thresholds)
+        latest_snapshot = latest_snapshots.get(distribution.distr_no)
+        latest_xml = latest_xml_imports.get(distribution.distr_no)
         has_xml = latest_xml is not None
         bank_status = latest_snapshot.integrity_status if latest_snapshot else "no_data"
 
@@ -560,11 +671,7 @@ def build_distribution_rows(queryset, request=None, params=None):
             continue
         if bank_filter and row["bank_status"] != bank_filter:
             continue
-        if view_filter == "attention" and status.color not in {"red", "orange"}:
-            continue
-        if view_filter == "irregular" and regularity.classification != "irregular":
-            continue
-        if view_filter == "without_xml" and has_xml:
+        if apply_view and not row_matches_view(row, view_filter):
             continue
         if xml_filter == "yes" and not has_xml:
             continue
@@ -597,6 +704,74 @@ def build_distribution_rows(queryset, request=None, params=None):
     return rows
 
 
+def latest_update_events_by_distr_no(distr_nos):
+    latest = {}
+    if not distr_nos:
+        return latest
+    events = (
+        UpdateEvent.objects.filter(distr_no__in=distr_nos)
+        .order_by("distr_no", "-event_date", "-event_time", "-id")
+    )
+    for event in events:
+        latest.setdefault(event.distr_no, event)
+    return latest
+
+
+def update_dates_by_distr_no(distr_nos, *, today, thresholds):
+    dates_by_distr_no = defaultdict(list)
+    if not distr_nos:
+        return dates_by_distr_no
+    start_date = today - timedelta(days=thresholds.regularity_analysis_days)
+    rows = (
+        UpdateEvent.objects.filter(
+            distr_no__in=distr_nos,
+            kind__in=["I", "P", "R"],
+            event_date__gte=start_date,
+            event_date__lte=today,
+        )
+        .order_by("distr_no", "event_date")
+        .values_list("distr_no", "event_date")
+        .distinct()
+    )
+    for distr_no, event_date in rows:
+        dates_by_distr_no[distr_no].append(event_date)
+    return dates_by_distr_no
+
+
+def latest_bank_snapshots_by_distr_no(distr_nos):
+    latest = {}
+    if not distr_nos:
+        return latest
+    snapshots = BankSnapshot.objects.filter(distr_no__in=distr_nos).order_by("distr_no", "-created_at", "-id")
+    for snapshot in snapshots:
+        latest.setdefault(snapshot.distr_no, snapshot)
+    return latest
+
+
+def latest_xml_imports_by_distr_no(distr_nos):
+    latest = {}
+    if not distr_nos:
+        return latest
+    imports = XmlImport.objects.filter(xml_distr_no__in=distr_nos).order_by("xml_distr_no", "-imported_at", "-id")
+    for xml_import in imports:
+        latest.setdefault(xml_import.xml_distr_no, xml_import)
+    return latest
+
+
+def row_matches_view(row, view_key):
+    if view_key == "attention":
+        return row["status"].color in {"red", "orange"}
+    if view_key == "irregular":
+        return row["regularity"].classification == "irregular"
+    if view_key == "without_xml":
+        return not row["has_xml"]
+    return True
+
+
+def filter_rows_by_view(rows, view_key):
+    return [row for row in rows if row_matches_view(row, view_key)]
+
+
 def distribution_view_counts(request):
     counts = {}
     for view_key in ["", "attention", "irregular", "without_xml"]:
@@ -608,6 +783,15 @@ def distribution_view_counts(request):
             params.pop("view", None)
         counts[view_key or "all"] = len(build_distribution_rows(current_distributions(), params=params))
     return counts
+
+
+def distribution_view_counts_from_rows(rows):
+    return {
+        "all": len(rows),
+        "attention": sum(1 for row in rows if row_matches_view(row, "attention")),
+        "irregular": sum(1 for row in rows if row_matches_view(row, "irregular")),
+        "without_xml": sum(1 for row in rows if row_matches_view(row, "without_xml")),
+    }
 
 
 def sort_rows(rows, sort_key):
@@ -622,6 +806,12 @@ def sort_rows(rows, sort_key):
             return row["status"].color
         if key == "curator":
             return distribution.curator_name or distribution.curator_code or ""
+        if key == "contact":
+            return distribution.contact_name or ""
+        if key == "phone":
+            return distribution.phone or ""
+        if key == "email":
+            return distribution.email or ""
         if key == "days":
             return row["status"].days_without_update if row["status"].days_without_update is not None else 999999
         if key == "last_update":
@@ -677,12 +867,33 @@ def distribution_detail(request, pk):
         "xml_imports": XmlImport.objects.filter(xml_distr_no=distribution.distr_no).order_by("-imported_at")[:50],
         "presence": distribution.presence_history.all()[:50],
         "change_log": distribution.change_log.select_related("changed_by")[:50],
+        "merged_distribution_candidates": merged_distribution_candidates_for(distribution),
         "email_items": email_items(distribution.email),
         "phone_items": split_contact_values(distribution.phone),
         "kind_labels": KIND_LABELS,
+        "can_delete_erroneous": can_delete_erroneous_distribution(distribution),
         "bank_status_label": BANK_STATUS_LABELS.get(latest_snapshot.integrity_status, latest_snapshot.integrity_status) if latest_snapshot else "Нет данных",
     }
     return render(request, "updates/distribution_detail.html", context)
+
+
+def can_delete_erroneous_distribution(distribution: ClientDistribution) -> bool:
+    if distribution.is_placeholder:
+        return False
+    if not distribution.distr_no:
+        return False
+    if XmlImport.objects.filter(distribution=distribution).exists():
+        return False
+    has_duplicate_record = ClientDistribution.objects.filter(distr_no=distribution.distr_no).exclude(pk=distribution.pk).exists()
+    if has_duplicate_record:
+        return True
+    if XmlImport.objects.filter(xml_distr_no=distribution.distr_no).exists():
+        return False
+    if BankSnapshot.objects.filter(distr_no=distribution.distr_no).exists():
+        return False
+    if UpdateEvent.objects.filter(distr_no=distribution.distr_no).exists():
+        return False
+    return True
 
 
 @login_required
@@ -690,10 +901,116 @@ def distribution_edit(request, pk):
     distribution = get_object_or_404(ClientDistribution, pk=pk)
     form = ClientDistributionForm(request.POST or None, instance=distribution)
     if request.method == "POST" and form.is_valid():
-        save_client_distribution_form(form, user=request.user)
+        distribution = save_client_distribution_form(form, user=request.user)
         messages.success(request, "Данные дистрибутива сохранены.")
         return redirect("distribution_detail", pk=distribution.pk)
     return render(request, "updates/distribution_edit.html", {"form": form, "distribution": distribution})
+
+
+@login_required
+def delete_placeholder_distribution(request, pk):
+    distribution = get_object_or_404(ClientDistribution, pk=pk, is_placeholder=True)
+    if request.method != "POST":
+        return redirect("distribution_detail", pk=distribution.pk)
+    distr_no = distribution.distr_no or distribution.raw_distr_no
+    if distr_no:
+        IgnoredDistributionNumber.objects.update_or_create(
+            distr_no=distr_no,
+            defaults={
+                "reason": "Удален неопознанный дистрибутив без клиента",
+                "created_by": request.user if request.user.is_authenticated else None,
+            },
+        )
+    distribution.delete()
+    messages.success(request, f"Дистрибутив без клиента {distr_no} удалён из рабочей базы. Журнал XML сохранён.")
+    return redirect("review_issues")
+
+
+@login_required
+def delete_erroneous_distribution(request, pk):
+    distribution = get_object_or_404(ClientDistribution, pk=pk)
+    if request.method != "POST":
+        return redirect("distribution_detail", pk=distribution.pk)
+    if not request.user.is_staff:
+        messages.error(request, "Удалять ошибочные записи может только администратор.")
+        return redirect("distribution_detail", pk=distribution.pk)
+    if not can_delete_erroneous_distribution(distribution):
+        messages.error(request, "Запись нельзя удалить: по этому Distr no. уже есть XML-история, снимки ИБ или события обновлений.")
+        return redirect("distribution_detail", pk=distribution.pk)
+
+    distr_no = distribution.distr_no
+    title = distribution.client_title or "Без названия"
+    ImportIssue.objects.create(
+        level=ImportIssue.Level.INFO,
+        source="manual",
+        source_ref=f"Distr no. {distr_no}",
+        issue_type="erroneous_excel_distribution_deleted",
+        description=f"Администратор удалил ошибочную Excel-запись без XML-истории: {title} ({distr_no})",
+        context={
+            "distribution_id": distribution.pk,
+            "distr_no": distr_no,
+            "client_title": title,
+            "deleted_by": request.user.username,
+        },
+    )
+    distribution.delete()
+    messages.success(request, f"Ошибочная запись {title} ({distr_no}) удалена. XML-истории по этому номеру не было.")
+    return redirect("distribution_list")
+
+
+@login_required
+def link_placeholder_distribution(request, pk):
+    placeholder = get_object_or_404(ClientDistribution, pk=pk, is_placeholder=True)
+    query = request.GET.get("q", "")
+    form = LinkPlaceholderDistributionForm(request.POST or None, placeholder=placeholder, query=query)
+    if request.method == "POST" and form.is_valid():
+        source = form.cleaned_data["source_distribution"]
+        linked = link_placeholder_to_existing_client(placeholder, source, user=request.user)
+        messages.success(request, f"Distr no. {linked.distr_no} связан с клиентом {linked.client_title}.")
+        return redirect("distribution_detail", pk=linked.pk)
+    return render(request, "updates/distribution_link_placeholder.html", {"form": form, "distribution": placeholder, "q": query})
+
+
+@login_required
+def split_merged_distribution(request, pk, merged_pk):
+    source = get_object_or_404(ClientDistribution, pk=pk)
+    merged = get_object_or_404(ClientDistribution, pk=merged_pk)
+    if request.method != "POST":
+        return redirect("distribution_detail", pk=source.pk)
+    valid_split = next((split for split in suspicious_distr_no_splits(merged.distr_no) if source.distr_no in split), None)
+    if not valid_split or merged.client_title != source.client_title:
+        messages.error(request, "Склеенный Distr no. не удалось однозначно сопоставить с этим клиентом.")
+        return redirect("distribution_detail", pk=source.pk)
+    primary = split_merged_distribution_into_existing_client(merged, source, valid_split, user=request.user)
+    messages.success(request, f"Склеенный Distr no. разнесён: {'; '.join(valid_split)}.")
+    return redirect("distribution_detail", pk=primary.pk)
+
+
+@login_required
+def archive_distribution(request, pk):
+    distribution = get_object_or_404(ClientDistribution, pk=pk)
+    if distribution.state == ClientDistribution.RecordState.ARCHIVED:
+        messages.info(request, "Запись уже находится в архиве.")
+        return redirect("distribution_detail", pk=distribution.pk)
+
+    form = ArchiveDistributionForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        reason_label = dict(form.fields["reason"].choices)[form.cleaned_data["reason"]]
+        note = form.cleaned_data.get("note", "").strip()
+        full_note = reason_label if not note else f"{reason_label}. {note}"
+        distribution.state = ClientDistribution.RecordState.ARCHIVED
+        distribution.archived_at = timezone.now()
+        distribution.disappeared_at = timezone.localdate()
+        distribution.save(update_fields=["state", "archived_at", "disappeared_at", "updated_at"])
+        ClientPresenceHistory.objects.create(
+            distribution=distribution,
+            event_type=ClientPresenceHistory.EventType.ARCHIVED,
+            event_date=timezone.localdate(),
+            note=full_note,
+        )
+        messages.success(request, "Запись перенесена в архив.")
+        return redirect("distribution_detail", pk=distribution.pk)
+    return render(request, "updates/distribution_archive.html", {"form": form, "distribution": distribution})
 
 
 @login_required
@@ -709,7 +1026,11 @@ def excel_import(request):
 
 @login_required
 def xml_import(request):
-    form = XmlImportForm(request.POST or None, request.FILES or None)
+    try:
+        form = XmlImportForm(request.POST or None, request.FILES or None)
+    except TooManyFilesSent:
+        messages.error(request, f"Выбрано слишком много файлов. Текущий лимит: {settings.DATA_UPLOAD_MAX_NUMBER_FILES} файлов за один импорт.")
+        form = XmlImportForm()
     if request.method == "POST" and form.is_valid():
         files = form.cleaned_data["files"]
         batch = ImportBatch.objects.create(
@@ -729,7 +1050,7 @@ def xml_import(request):
         batch.save(update_fields=["status", "finished_at", "updated_at"])
         messages.success(request, f"Импорт XML завершен: файлов {batch.total_items}, предупреждений {batch.warning_items}, ошибок {batch.error_items}.")
         return redirect("import_log")
-    return render(request, "updates/import_xml.html", {"form": form})
+    return render(request, "updates/import_xml.html", {"form": form, "max_files": settings.DATA_UPLOAD_MAX_NUMBER_FILES})
 
 
 def xml_batch_source_name(filenames):
@@ -772,6 +1093,9 @@ def archive(request):
     if q:
         archived = archived.filter(client_title__icontains=q) | archived.filter(distr_no__icontains=q)
     page = Paginator(archived, 30).get_page(request.GET.get("page"))
+    for distribution in page.object_list:
+        history = distribution.presence_history.filter(event_type=ClientPresenceHistory.EventType.ARCHIVED).order_by("-created_at").first()
+        distribution.archive_reason = history.note if history and history.note else ""
     return render(request, "updates/archive.html", {"page": page, "q": q})
 
 

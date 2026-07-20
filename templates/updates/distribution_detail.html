@@ -10,12 +10,47 @@
         <div class="detail-meta">
             <span class="status-badge {{ status.color }}"><span class="status-dot"></span>{{ status.label }}</span>
             <span class="chip">Distr no.: {{ distribution.distr_no|default:distribution.raw_distr_no|default:"-" }}</span>
+            {% if distribution.distribution_version %}<span class="chip">{{ distribution.distribution_version }}</span>{% endif %}
             <span class="chip">Дней: {{ status.days_without_update|default:"-" }}</span>
             <span class="chip">Куратор: {{ distribution.curator_name|default:distribution.curator_code|default:"-" }}</span>
         </div>
     </div>
-    <a class="button" href="{% url 'distribution_edit' distribution.pk %}">Редактировать</a>
+    <div class="actions">
+        <a class="button" href="{% url 'distribution_edit' distribution.pk %}">Редактировать</a>
+        {% if distribution.state != "archived" %}
+            <a class="button secondary" href="{% url 'archive_distribution' distribution.pk %}">В архив</a>
+        {% endif %}
+        {% if distribution.is_placeholder %}
+            <a class="button secondary" href="{% url 'link_placeholder_distribution' distribution.pk %}">Связать с клиентом</a>
+            <form method="post" action="{% url 'delete_placeholder_distribution' distribution.pk %}" onsubmit="return confirm('Удалить дистрибутив без клиента из рабочей базы? XML-журналы сохранятся.');">
+                {% csrf_token %}
+                <button type="submit" class="secondary">Удалить</button>
+            </form>
+        {% endif %}
+        {% if can_delete_erroneous and request.user.is_staff %}
+            <form method="post" action="{% url 'delete_erroneous_distribution' distribution.pk %}" onsubmit="return confirm('Удалить ошибочную Excel-запись без XML-истории? Действие нельзя отменить.');">
+                {% csrf_token %}
+                <button type="submit" class="secondary danger">Удалить ошибочную запись</button>
+            </form>
+        {% endif %}
+    </div>
 </section>
+
+{% if merged_distribution_candidates %}
+    <section class="panel">
+        <h2 style="margin-top: 0;">Возможная склейка Distr no.</h2>
+        <p class="muted">У этого клиента найдена отдельная запись с подозрительно длинным номером. Можно разнести её на отдельные дистрибутивы.</p>
+        {% for candidate in merged_distribution_candidates %}
+            <div class="actions" style="margin-bottom: var(--space-2);">
+                <span class="chip">{{ candidate.distribution.distr_no }} → {{ candidate.parts_label }}</span>
+                <form method="post" action="{% url 'split_merged_distribution' distribution.pk candidate.distribution.pk %}" onsubmit="return confirm('Разнести склеенный Distr no. и удалить ошибочную склеенную запись?');">
+                    {% csrf_token %}
+                    <button type="submit" class="secondary compact">Исправить склеенный номер</button>
+                </form>
+            </div>
+        {% endfor %}
+    </section>
+{% endif %}
 
 <div class="detail-grid">
     <section class="panel">
@@ -94,17 +129,6 @@
         {{ event_chart|json_script:"event-chart-data" }}
         <div class="chart-panel"><canvas id="eventChart"></canvas></div>
     </section>
-
-    <section class="panel">
-        <h2 style="margin-top: 0;">Технические данные</h2>
-        <table class="definition-table">
-            <tr><th>Исходный Distr no.</th><td>{{ distribution.raw_distr_no|default:"-" }}</td></tr>
-            <tr><th>Distr no. из Excel</th><td>{{ distribution.excel_distr_no|default:"-" }}</td></tr>
-            <tr><th>Ручной Distr no.</th><td>{{ distribution.manual_distr_no|default:"-" }}</td></tr>
-            <tr><th>Дистрибутив без клиента</th><td>{% if distribution.is_placeholder %}Да{% else %}Нет{% endif %}</td></tr>
-            <tr><th>Состояние записи</th><td>{{ distribution.get_state_display }}</td></tr>
-        </table>
-    </section>
 </div>
 
 <h2>История обновлений</h2>
@@ -141,6 +165,29 @@
         {% endfor %}
     </table>
 </div>
+
+<h2>Технические данные</h2>
+<section class="panel">
+    <table class="definition-table">
+        <tr><th>Исходный Distr no.</th><td>{{ distribution.raw_distr_no|default:"-" }}</td></tr>
+        <tr><th>Distr no. из Excel</th><td>{{ distribution.excel_distr_no|default:"-" }}</td></tr>
+        <tr><th>Ручной Distr no.</th><td>{{ distribution.manual_distr_no|default:"-" }}</td></tr>
+        <tr><th>Версия дистрибутива</th><td>{{ distribution.distribution_version|default:"-" }}</td></tr>
+        <tr><th>Процессор</th><td>{{ distribution.tech_processor|default:"-" }}</td></tr>
+        <tr><th>Память</th><td>{{ distribution.tech_memory|default:"-" }}</td></tr>
+        <tr><th>Windows</th><td>{{ distribution.tech_windows|default:"-" }}</td></tr>
+        <tr><th>MS Office</th><td>{{ distribution.tech_ms_office|default:"-" }}</td></tr>
+        <tr><th>Основной браузер</th><td>{{ distribution.tech_browser|default:"-" }}</td></tr>
+        <tr><th>Email клиент</th><td>{{ distribution.tech_email_client|default:"-" }}</td></tr>
+        <tr><th>Путь к базе</th><td class="contact-cell">{{ distribution.tech_base_path|default:"-" }}</td></tr>
+        <tr><th>Receive</th><td class="contact-cell">{{ distribution.tech_receive_dir|default:"-" }}</td></tr>
+        <tr><th>Временные файлы</th><td class="contact-cell">{{ distribution.tech_temp_dir|default:"-" }}</td></tr>
+        <tr><th>Файл тех. данных</th><td>{{ distribution.tech_info_source_filename|default:"-" }}</td></tr>
+        <tr><th>Тех. данные обновлены</th><td>{{ distribution.tech_info_updated_at|date:"d.m.Y H:i"|default:"-" }}</td></tr>
+        <tr><th>Дистрибутив без клиента</th><td>{% if distribution.is_placeholder %}Да{% else %}Нет{% endif %}</td></tr>
+        <tr><th>Состояние записи</th><td>{{ distribution.get_state_display }}</td></tr>
+    </table>
+</section>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <script>

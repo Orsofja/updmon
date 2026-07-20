@@ -1,8 +1,10 @@
 from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
+from django.db.models import Q
 
 from .models import ClientDistribution, CuratorAccount, StatusThreshold
+from .excel_importer import excel_distribution_numbers
 from .utils import normalize_distribution_no
 
 
@@ -32,6 +34,41 @@ class ExcelImportForm(forms.Form):
 
 class XmlImportForm(forms.Form):
     files = MultipleFileField(label="XML-файлы")
+
+
+class ArchiveDistributionForm(forms.Form):
+    reason = forms.ChoiceField(
+        label="Причина архивирования",
+        choices=[
+            ("verbal_refusal", "Клиент отказался от сопровождения"),
+            ("non_payment", "Отключён за неуплату"),
+            ("other", "Другая причина"),
+        ],
+    )
+    note = forms.CharField(label="Комментарий", required=False, widget=forms.Textarea(attrs={"rows": 3}))
+
+
+class LinkPlaceholderDistributionForm(forms.Form):
+    source_distribution = forms.ModelChoiceField(
+        label="Клиент, которому принадлежит этот Distr no.",
+        queryset=ClientDistribution.objects.none(),
+        empty_label="Выберите клиента",
+    )
+
+    def __init__(self, *args, placeholder: ClientDistribution | None = None, query: str = "", **kwargs):
+        super().__init__(*args, **kwargs)
+        queryset = ClientDistribution.objects.exclude(is_placeholder=True).exclude(state=ClientDistribution.RecordState.ARCHIVED)
+        if placeholder and placeholder.pk:
+            queryset = queryset.exclude(pk=placeholder.pk)
+        query = (query or "").strip()
+        if query:
+            queryset = queryset.filter(
+                Q(client_title__icontains=query)
+                | Q(distr_no__icontains=query)
+                | Q(contact_name__icontains=query)
+                | Q(email__icontains=query)
+            )
+        self.fields["source_distribution"].queryset = queryset.order_by("client_title", "distr_no", "id")
 
 
 class StaffUserCreationForm(UserCreationForm):
@@ -189,10 +226,10 @@ class ClientDistributionForm(forms.ModelForm):
     def clean_distr_no(self):
         raw_value = self.cleaned_data["distr_no"]
         self._raw_distr_no_input = str(raw_value).strip()
-        normalized = normalize_distribution_no(raw_value)
-        if not normalized:
+        self._distr_no_parts = excel_distribution_numbers(raw_value)
+        if not self._distr_no_parts:
             raise forms.ValidationError("Distr no. должен состоять из цифр.")
-        return normalized
+        return self._distr_no_parts[0]
 
     def clean(self):
         cleaned = super().clean()
@@ -203,14 +240,17 @@ class ClientDistributionForm(forms.ModelForm):
                 raise forms.ValidationError("Нельзя отменить ручной номер: номер из Excel отсутствует.")
             cleaned["distr_no"] = normalized
 
-        if normalized:
-            conflicts = ClientDistribution.objects.filter(distr_no=normalized)
+        distr_no_parts = getattr(self, "_distr_no_parts", [normalized] if normalized else [])
+        primary_distr_no = distr_no_parts[0] if distr_no_parts else normalized
+        for distr_no in distr_no_parts:
+            conflicts = ClientDistribution.objects.filter(distr_no=distr_no)
             if self.instance.pk:
                 conflicts = conflicts.exclude(pk=self.instance.pk)
-            if conflicts.exists():
+            allowed_placeholder_conflict = conflicts.exists() and all(item.is_placeholder for item in conflicts)
+            if conflicts.exists() and not allowed_placeholder_conflict:
                 other = conflicts.order_by("id").first()
                 raise forms.ValidationError(
-                    f"Distr no. {normalized} уже принадлежит другой записи: {other.client_title or 'без названия'}."
+                    f"Distr no. {distr_no} уже принадлежит другой записи: {other.client_title or 'без названия'}."
                 )
         return cleaned
 
@@ -228,6 +268,8 @@ class ClientDistributionForm(forms.ModelForm):
                 distribution.manual_distr_no = normalized
         if not distribution.excel_distr_no and not distribution.raw_distr_no:
             distribution.raw_distr_no = getattr(self, "_raw_distr_no_input", str(self.cleaned_data.get("distr_no", "")).strip())
+        if len(getattr(self, "_distr_no_parts", [])) > 1:
+            distribution.raw_distr_no = getattr(self, "_raw_distr_no_input", distribution.raw_distr_no)
         if commit:
             distribution.save()
             self.save_m2m()

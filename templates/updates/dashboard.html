@@ -65,7 +65,12 @@
                     <tr>
                         <td class="nowrap"><span class="status-badge {{ row.status.color }}"><span class="status-dot"></span>{{ row.priority }}</span></td>
                         <td><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
-                        <td class="nowrap">{{ row.distribution.distr_no|default:"-" }}</td>
+                        <td class="nowrap">
+                            {{ row.distribution.distr_no|default:"-" }}
+                            {% with table_version=row.distribution.distribution_version|table_distribution_version %}
+                                {% if table_version %}<span class="cell-note">{{ table_version }}</span>{% endif %}
+                            {% endwith %}
+                        </td>
                         <td class="nowrap">{{ row.status.last_update_at|date:"d.m.Y H:i"|default:"-" }}</td>
                         <td class="nowrap">{{ row.status.days_without_update|default:"-" }}</td>
                         <td class="nowrap">{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
@@ -99,20 +104,27 @@
                     <th class="distr-col"><a class="sort-link" href="{% sort_url request 'distr' 'irregular_sort' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' 'irregular_sort' %}</span></a></th>
                     <th><a class="sort-link" href="{% sort_url request 'curator' 'irregular_sort' %}">Куратор <span class="sort-indicator">{% sort_indicator request 'curator' 'irregular_sort' %}</span></a></th>
                     <th><a class="sort-link" href="{% sort_url request 'status' 'irregular_sort' %}">Текущий статус <span class="sort-indicator">{% sort_indicator request 'status' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'email' 'irregular_sort' %}">E-mail <span class="sort-indicator">{% sort_indicator request 'email' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'contact' 'irregular_sort' %}">Контакт <span class="sort-indicator">{% sort_indicator request 'contact' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'phone' 'irregular_sort' %}">Телефон <span class="sort-indicator">{% sort_indicator request 'phone' 'irregular_sort' %}</span></a></th>
                     <th><a class="sort-link" href="{% sort_url request 'avg_interval' 'irregular_sort' %}">Средний интервал <span class="sort-indicator">{% sort_indicator request 'avg_interval' 'irregular_sort' %}</span></a></th>
-                    <th><a class="sort-link" href="{% sort_url request 'max_interval' 'irregular_sort' %}">Максимальный перерыв <span class="sort-indicator">{% sort_indicator request 'max_interval' 'irregular_sort' %}</span></a></th>
-                    <th><a class="sort-link" href="{% sort_url request 'exceedance' 'irregular_sort' %}">Превышений <span class="sort-indicator">{% sort_indicator request 'exceedance' 'irregular_sort' %}</span></a></th>
                     <th>Действие</th>
                 </tr>
                 {% for row in dashboard.irregular_rows|slice:":10" %}
                     <tr>
                         <td class="client-cell"><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
-                        <td class="nowrap">{{ row.distribution.distr_no|default:"-" }}</td>
+                        <td class="nowrap">
+                            {{ row.distribution.distr_no|default:"-" }}
+                            {% with table_version=row.distribution.distribution_version|table_distribution_version %}
+                                {% if table_version %}<span class="cell-note">{{ table_version }}</span>{% endif %}
+                            {% endwith %}
+                        </td>
                         <td class="nowrap">{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
                         <td class="nowrap"><span class="status-badge {{ row.status.color }}"><span class="status-dot"></span>{{ row.status.label }}</span></td>
+                        <td class="contact-cell">{{ row.distribution.email|default:"-" }}</td>
+                        <td>{{ row.distribution.contact_name|default:"-" }}</td>
+                        <td class="contact-cell">{{ row.distribution.phone|default:"-" }}</td>
                         <td class="nowrap">{{ row.regularity.average_interval_display }}</td>
-                        <td class="nowrap">{{ row.regularity.max_interval_display }}</td>
-                        <td class="nowrap">{{ row.regularity.exceedance_count }}</td>
                         <td class="nowrap"><a class="button secondary compact" href="{% url 'distribution_detail' row.distribution.pk %}">Открыть</a></td>
                     </tr>
                 {% endfor %}

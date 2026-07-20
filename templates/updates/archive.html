@@ -25,7 +25,7 @@
                 <tr>
                     <td><a class="table-link" href="{% url 'distribution_detail' distribution.pk %}">{{ distribution.client_title|default:"Без названия" }}</a></td>
                     <td class="nowrap">{{ distribution.distr_no|default:distribution.raw_distr_no|default:"-" }}</td>
-                    <td>{% if distribution.is_placeholder %}Старый XML без найденного клиента{% else %}Нет в актуальном Excel более трех месяцев{% endif %}</td>
+                    <td>{{ distribution.archive_reason|default:"" }}{% if not distribution.archive_reason %}{% if distribution.is_placeholder %}Старый XML без найденного клиента{% else %}Нет в актуальном Excel более трех месяцев{% endif %}{% endif %}</td>
                     <td class="nowrap">{{ distribution.disappeared_at|date:"d.m.Y"|default:"-" }}</td>
                     <td class="nowrap">{{ distribution.archived_at|date:"d.m.Y H:i"|default:"-" }}</td>
                     <td>

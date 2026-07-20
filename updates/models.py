@@ -99,7 +99,7 @@ class ClientDistribution(TimeStampedModel):
     special = models.CharField("Special", max_length=255, blank=True)
     curator_code = models.CharField("код куратора", max_length=32, blank=True)
     curator_name = models.CharField("куратор", max_length=64, blank=True)
-    email = models.EmailField("e-mail", blank=True)
+    email = models.CharField("e-mail", max_length=512, blank=True)
     installation_date = models.DateField("дата установки", null=True, blank=True)
     payed_till = models.DateField("оплачено до", null=True, blank=True)
     state = models.CharField("состояние", max_length=16, choices=RecordState.choices, default=RecordState.ACTIVE)
@@ -109,6 +109,20 @@ class ClientDistribution(TimeStampedModel):
     last_seen_import = models.ForeignKey(ImportBatch, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
     last_excel_row = models.PositiveIntegerField("последняя строка Excel", null=True, blank=True)
     source_row_hash = models.CharField("хэш строки", max_length=64, blank=True)
+    distribution_version = models.CharField("версия дистрибутива", max_length=64, blank=True)
+    package_net_count = models.CharField("netCount", max_length=16, blank=True)
+    package_technol_type = models.CharField("technolType", max_length=32, blank=True)
+    tech_processor = models.CharField("процессор", max_length=255, blank=True)
+    tech_memory = models.CharField("память", max_length=64, blank=True)
+    tech_windows = models.CharField("версия Windows", max_length=255, blank=True)
+    tech_ms_office = models.CharField("MS Office", max_length=255, blank=True)
+    tech_browser = models.CharField("основной браузер", max_length=255, blank=True)
+    tech_email_client = models.CharField("email клиент", max_length=255, blank=True)
+    tech_base_path = models.CharField("путь к базе", max_length=512, blank=True)
+    tech_receive_dir = models.CharField("директория Receive", max_length=512, blank=True)
+    tech_temp_dir = models.CharField("директория временных файлов", max_length=512, blank=True)
+    tech_info_source_filename = models.CharField("файл технических данных", max_length=255, blank=True)
+    tech_info_updated_at = models.DateTimeField("технические данные обновлены", null=True, blank=True)
 
     class Meta:
         verbose_name = "дистрибутив клиента"
@@ -129,6 +143,20 @@ class ClientDistribution(TimeStampedModel):
         if self.state == self.RecordState.MISSING and self.disappeared_at:
             return f"С {self.disappeared_at:%d.%m.%Y} нет в списке клиентов"
         return ""
+
+
+class IgnoredDistributionNumber(TimeStampedModel):
+    distr_no = models.CharField("Distr no.", max_length=32, unique=True, db_index=True)
+    reason = models.CharField("причина", max_length=255, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        verbose_name = "исключенный неопознанный Distr no."
+        verbose_name_plural = "исключенные неопознанные Distr no."
+        ordering = ["distr_no"]
+
+    def __str__(self) -> str:
+        return self.distr_no
 
 
 class CuratorAccount(TimeStampedModel):

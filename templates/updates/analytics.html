@@ -42,17 +42,19 @@
         <div class="grid">
             <div class="panel">
                 <h2 style="margin-top: 0;">Состав портфеля по текущему статусу обновления</h2>
-                <div class="stacked-bar" aria-label="Состав портфеля по текущему статусу обновления">
-                    {% for item in analytics.portfolio %}
-                        {% if item.count %}
-                            <a class="bar-segment {{ item.key }}" href="{{ item.href }}" style="width: {{ item.percent_width }};" title="{{ item.label }}: {{ item.count }} / {{ item.percent }}"></a>
-                        {% endif %}
-                    {% endfor %}
-                </div>
-                <div class="legend" style="margin-top: var(--space-3);">
-                    {% for item in analytics.portfolio %}
-                        <a class="legend-item" href="{{ item.href }}"><span class="status-dot" style="color: var(--{% if item.key == 'gray' %}nodata{% else %}{{ item.key }}{% endif %});"></span>{{ item.label }}: {{ item.count }} · {{ item.percent }}</a>
-                    {% endfor %}
+                <div class="donut-wrap">
+                    <div class="donut-chart" style="background: {{ analytics.portfolio_donut }};" role="img" aria-label="Состав портфеля по текущему статусу обновления">
+                        <div class="donut-total"><strong>{{ analytics.total }}</strong><span>записей</span></div>
+                    </div>
+                    <div class="donut-legend">
+                        {% for item in analytics.portfolio %}
+                            <a class="donut-legend-item" href="{{ item.href }}">
+                                <span class="donut-dot" style="background: {{ item.chart_color }};"></span>
+                                <span>{{ item.label }}</span>
+                                <span class="donut-value">{{ item.count }} · {{ item.percent }}</span>
+                            </a>
+                        {% endfor %}
+                    </div>
                 </div>
             </div>
             <div class="panel">
@@ -103,58 +105,122 @@
             </div>
         </div>
 
-        <div class="panel">
+        <div class="grid">
+            <div class="panel">
+                <h2 style="margin-top: 0;">Дольше всего в SOS</h2>
+                <p class="muted">Показывает, сколько дней клиент уже находится за красной границей текущих порогов.</p>
+                <div class="table-shell">
+                    <table>
+                        <tr><th>Клиент</th><th>Куратор</th><th>Дней в SOS</th><th>Действие</th></tr>
+                        {% for row in analytics.sos_duration|slice:":8" %}
+                            <tr>
+                                <td>{{ row.distribution.client_title|default:"Без названия" }}</td>
+                                <td>{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
+                                <td>{{ row.days_in_sos }}</td>
+                                <td><a class="button secondary compact" href="{% url 'distribution_detail' row.distribution.pk %}">Открыть</a></td>
+                            </tr>
+                        {% empty %}
+                            <tr><td colspan="4">Сейчас нет клиентов в SOS.</td></tr>
+                        {% endfor %}
+                    </table>
+                </div>
+            </div>
+            <div class="panel">
+                <h2 style="margin-top: 0;">Без XML после Excel</h2>
+                <p class="muted">Активные записи из клиентской таблицы, по которым ещё нет связанного XML.</p>
+                <div class="metrics-grid">
+                    <a class="metric" href="{{ analytics.without_xml.href }}"><span class="muted">Без XML</span><strong>{{ analytics.without_xml.count }}</strong></a>
+                </div>
+                <div class="table-shell" style="margin-top: var(--space-3);">
+                    <table>
+                        <tr><th>Клиент</th><th>Distr no.</th><th>Куратор</th></tr>
+                        {% for row in analytics.without_xml.rows|slice:":6" %}
+                            <tr>
+                                <td>{{ row.distribution.client_title|default:"Без названия" }}</td>
+                                <td>{{ row.distribution.distr_no }}</td>
+                                <td>{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
+                            </tr>
+                        {% empty %}
+                            <tr><td colspan="3">Нет активных записей без XML.</td></tr>
+                        {% endfor %}
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel analytics-compact-panel">
             <h2 style="margin-top: 0;">Распределение по длительности перерыва</h2>
-            <div class="bar-list">
-                {% for bucket in analytics.gap_buckets %}
-                    <a class="bar-list-row" href="{{ bucket.href }}">
-                        <span><span class="status-dot" style="color: var(--{% if bucket.color == 'gray' %}nodata{% else %}{{ bucket.color }}{% endif %});"></span> {{ bucket.label }}</span>
-                        <span class="bar-track"><span class="bar-fill" style="width: {{ bucket.percent_width }}; background: var(--{% if bucket.color == 'gray' %}nodata{% else %}{{ bucket.color }}{% endif %});"></span></span>
-                        <span>{{ bucket.count }} · {{ bucket.percent }}</span>
-                    </a>
-                {% endfor %}
+            <div class="donut-wrap">
+                <div class="donut-chart" style="background: {{ analytics.gap_donut }};" role="img" aria-label="Распределение по длительности перерыва">
+                    <div class="donut-total"><strong>{{ analytics.total }}</strong><span>записей</span></div>
+                </div>
+                <div class="donut-legend">
+                    {% for bucket in analytics.gap_buckets %}
+                        <a class="donut-legend-item" href="{{ bucket.href }}">
+                            <span class="donut-dot" style="background: {{ bucket.chart_color }};"></span>
+                            <span>{{ bucket.label }}</span>
+                            <span class="donut-value">{{ bucket.count }} · {{ bucket.percent }}</span>
+                        </a>
+                    {% endfor %}
+                </div>
             </div>
         </div>
     </section>
 
     <section class="analytics-section">
         <h2>Регулярность</h2>
-        <div class="panel">
-            <h2 style="margin-top: 0;">Матрица «текущий статус × регулярность»</h2>
-            <p class="muted">SOS + нерегулярно — хроническая проблема. SOS + регулярно — вероятное новое отклонение. Актуально + нерегулярно — сейчас всё нормально, но клиент требует наблюдения.</p>
-            <div class="table-shell">
-                <table class="matrix-table">
-                    <tr><th>Статус</th><th>Регулярно</th><th>Нерегулярно</th><th>Недостаточно истории</th></tr>
-                    {% for row in analytics.matrix %}
-                        <tr>
-                            <td><span class="status-badge {{ row.key }}"><span class="status-dot"></span>{{ row.label }}</span></td>
-                            {% for cell in row.cells %}
-                                <td><a href="{{ cell.href }}">{{ cell.count }}</a><br><span class="muted">{{ cell.percent }}</span></td>
-                            {% endfor %}
-                        </tr>
-                    {% endfor %}
-                </table>
-            </div>
-        </div>
-
-        {% if analytics.scope.is_admin and not analytics.scope.curator_code %}
+        <div class="analytics-regularity-grid">
             <div class="panel">
-                <h2 style="margin-top: 0;">Сравнение кураторов</h2>
-                {% for curator in analytics.curator_comparison %}
-                    <div class="portfolio-row">
-                        <a href="?curator={{ curator.code }}">{{ curator.label }}</a>
-                        <div class="stacked-bar">
-                            {% for item in curator.portfolio %}
-                                {% if item.count %}<span class="bar-segment {{ item.key }}" style="width: {{ item.percent_width }};" title="{{ item.label }}: {{ item.count }} / {{ item.percent }}"></span>{% endif %}
-                            {% endfor %}
-                        </div>
-                        <span>{{ curator.total }} записей</span>
-                    </div>
-                {% empty %}
-                    <div class="empty-state compact"><strong>Нет кураторов</strong><span>Сравнение появится после назначения кураторских кодов.</span></div>
-                {% endfor %}
+                <h2 style="margin-top: 0;">Матрица «текущий статус × регулярность»</h2>
+                <p class="muted">SOS + нерегулярно — хроническая проблема. SOS + регулярно — вероятное новое отклонение. Актуально + нерегулярно — сейчас всё нормально, но клиент требует наблюдения.</p>
+                <div class="table-shell">
+                    <table class="matrix-table matrix-table-enhanced">
+                        <tr><th>Статус</th><th>Регулярно</th><th>Нерегулярно</th><th>Недостаточно истории</th></tr>
+                        {% for row in analytics.matrix %}
+                            <tr class="matrix-row-{{ row.key }}">
+                                <td><span class="status-badge {{ row.key }}"><span class="status-dot"></span>{{ row.label }}</span></td>
+                                {% for cell in row.cells %}
+                                    <td class="matrix-cell {{ cell.key }}">
+                                        <a class="matrix-count" href="{{ cell.href }}">{{ cell.count }}</a>
+                                        <span class="matrix-percent">{{ cell.percent }}</span>
+                                    </td>
+                                {% endfor %}
+                            </tr>
+                        {% endfor %}
+                    </table>
+                </div>
             </div>
-        {% endif %}
+
+            {% if analytics.scope.is_admin and not analytics.scope.curator_code %}
+                <div class="panel">
+                    <h2 style="margin-top: 0;">Сравнение кураторов</h2>
+                    <p class="muted">Сравниваются доли внутри портфеля куратора, а рядом показаны ключевые рабочие числа.</p>
+                    <div class="curator-comparison-list">
+                        {% for curator in analytics.curator_comparison %}
+                            <div class="curator-comparison-row">
+                                <div>
+                                    <a href="?curator={{ curator.code }}">{{ curator.label }}</a>
+                                    <div class="technical-note">{{ curator.total }} записей</div>
+                                </div>
+                                <div class="stacked-bar">
+                                    {% for item in curator.portfolio %}
+                                        {% if item.count %}<span class="bar-segment {{ item.key }}" style="width: {{ item.percent_width }};" title="{{ item.label }}: {{ item.count }} / {{ item.percent }}"></span>{% endif %}
+                                    {% endfor %}
+                                </div>
+                                <div class="curator-comparison-stats">
+                                    <span><strong>{{ curator.attention }}</strong> SOS/срочно</span>
+                                    <span>{{ curator.attention_percent }}</span>
+                                    <span><strong>{{ curator.irregular }}</strong> нерегулярных</span>
+                                    <span><strong>{{ curator.without_xml }}</strong> без XML</span>
+                                </div>
+                            </div>
+                        {% empty %}
+                            <div class="empty-state compact"><strong>Нет кураторов</strong><span>Сравнение появится после назначения кураторских кодов.</span></div>
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
+        </div>
     </section>
 
     <section class="analytics-section">
@@ -186,38 +252,87 @@
                 {% endif %}
             </div>
         </div>
+        <div class="grid">
+            <div class="panel">
+                <h2 style="margin-top: 0;">Впервые попали в риск</h2>
+                {% if analytics.new_risks.has_data %}
+                    <p class="muted">Сравнение последних двух снимков: {{ analytics.new_risks.from|date:"d.m.Y" }} → {{ analytics.new_risks.to|date:"d.m.Y" }}.</p>
+                    <div class="table-shell">
+                        <table>
+                            <tr><th>Клиент</th><th>Было</th><th>Стало</th><th>Дней</th></tr>
+                            {% for row in analytics.new_risks.rows %}
+                                <tr><td>{{ row.distribution.client_title|default:"Без названия" }}</td><td>{{ row.from_label }}</td><td>{{ row.to_label }}</td><td>{{ row.days_without_update|default:"-" }}</td></tr>
+                            {% empty %}
+                                <tr><td colspan="4">Новых переходов в риск нет.</td></tr>
+                            {% endfor %}
+                        </table>
+                    </div>
+                {% else %}
+                    <div class="empty-state compact"><strong>Истории пока недостаточно</strong><span>Показатель появится после двух снимков статусов.</span></div>
+                {% endif %}
+            </div>
+            <div class="panel">
+                <h2 style="margin-top: 0;">Вернулись в актуальное состояние</h2>
+                {% if analytics.returned_to_green.has_data %}
+                    <p class="muted">Сравнение последних двух снимков: {{ analytics.returned_to_green.from|date:"d.m.Y" }} → {{ analytics.returned_to_green.to|date:"d.m.Y" }}.</p>
+                    <div class="table-shell">
+                        <table>
+                            <tr><th>Клиент</th><th>Было</th><th>Действие</th></tr>
+                            {% for row in analytics.returned_to_green.rows %}
+                                <tr><td>{{ row.distribution.client_title|default:"Без названия" }}</td><td>{{ row.from_label }}</td><td><a class="button secondary compact" href="{% url 'distribution_detail' row.distribution.pk %}">Открыть</a></td></tr>
+                            {% empty %}
+                                <tr><td colspan="3">Новых возвратов в актуальное состояние нет.</td></tr>
+                            {% endfor %}
+                        </table>
+                    </div>
+                {% else %}
+                    <div class="empty-state compact"><strong>Истории пока недостаточно</strong><span>Показатель появится после двух снимков статусов.</span></div>
+                {% endif %}
+            </div>
+        </div>
+        <div class="panel">
+            <h2 style="margin-top: 0;">Повторные провалы</h2>
+            <p class="muted">Клиенты, которые за накопленную историю два и более раза переходили из актуального состояния в риск.</p>
+            {% if analytics.repeated_failures.has_data %}
+                <div class="table-shell">
+                    <table>
+                        <tr><th>Клиент</th><th>Текущий статус</th><th>Провалов</th><th>Действие</th></tr>
+                        {% for row in analytics.repeated_failures.rows %}
+                            <tr><td>{{ row.distribution.client_title|default:"Без названия" }}</td><td>{{ row.current_label }}</td><td>{{ row.failures }}</td><td><a class="button secondary compact" href="{% url 'distribution_detail' row.distribution.pk %}">Открыть</a></td></tr>
+                        {% empty %}
+                            <tr><td colspan="4">Повторных провалов пока не обнаружено.</td></tr>
+                        {% endfor %}
+                    </table>
+                </div>
+            {% else %}
+                <div class="empty-state compact"><strong>Истории пока недостаточно</strong><span>Показатель появится после накопления снимков статусов.</span></div>
+            {% endif %}
+        </div>
     </section>
 
     <section class="analytics-section">
         <h2>Контроль данных</h2>
         <div class="grid">
             <div class="panel">
-                <h2 style="margin-top: 0;">Аномалии количества документов</h2>
-                <p class="muted">Диагностический сигнал: нулевой прирост, уменьшение или прирост от {{ analytics.docs_anomaly_threshold }} документов. На статус клиента не влияет.</p>
-                <div class="table-shell">
-                    <table>
-                        <tr><th>Клиент</th><th>Дата</th><th>Было</th><th>Стало</th><th>Изменение</th><th>Интервал</th></tr>
-                        {% for row in analytics.docs_anomalies %}
-                            <tr>
-                                <td>{{ row.distribution.client_title|default:"Без названия" }}</td>
-                                <td class="nowrap">{{ row.date|date:"d.m.Y" }}</td>
-                                <td>{{ row.before }}</td>
-                                <td>{{ row.after }}</td>
-                                <td>{{ row.delta }}</td>
-                                <td>{{ row.interval }} дней</td>
-                            </tr>
-                        {% empty %}
-                            <tr><td colspan="6">Диагностических сигналов не найдено.</td></tr>
-                        {% endfor %}
-                    </table>
-                </div>
-            </div>
-            <div class="panel">
                 <h2 style="margin-top: 0;">Срок оплаты как контекст</h2>
                 <p class="muted">Payed till не меняет активность и цветовой статус, а только помогает объяснить ситуацию.</p>
                 <div class="metrics-grid">
                     <a class="metric" href="{{ analytics.payed_context.expired.href }}"><span class="muted">Просроченное обновление + срок оплаты истёк</span><strong>{{ analytics.payed_context.expired.count }}</strong></a>
                     <a class="metric" href="{{ analytics.payed_context.active.href }}"><span class="muted">Просроченное обновление + срок оплаты действует</span><strong>{{ analytics.payed_context.active.count }}</strong></a>
+                </div>
+            </div>
+            <div class="panel">
+                <h2 style="margin-top: 0;">Клиенты с несколькими дистрибутивами</h2>
+                <p class="muted">Группировка по похожему названию клиента. Используется как подсказка, не как автоматическое объединение.</p>
+                <div class="table-shell">
+                    <table>
+                        <tr><th>Клиент</th><th>Дистрибутивов</th><th>Distr no.</th><th>Статусы</th></tr>
+                        {% for row in analytics.multi_distribution_groups %}
+                            <tr><td><a href="{{ row.href }}">{{ row.client_title }}</a></td><td>{{ row.count }}</td><td>{{ row.distr_nos }}</td><td>{{ row.status_summary }}</td></tr>
+                        {% empty %}
+                            <tr><td colspan="4">Клиенты с несколькими дистрибутивами не найдены.</td></tr>
+                        {% endfor %}
+                    </table>
                 </div>
             </div>
         </div>
