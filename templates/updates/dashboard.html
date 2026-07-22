@@ -1,12 +1,22 @@
 {% extends "base.html" %}
 {% load sort_links %}
 
-{% block title %}Дашборд{% endblock %}
-{% block page_title %}Обзор{% endblock %}
+{% block title %}Оперативная сводка{% endblock %}
+{% block page_title %}Оперативная сводка{% endblock %}
 
 {% block content %}
 <h1>Монитор обновлений клиентов</h1>
 <p class="page-subtitle">Контроль регулярности обновлений и состояния информационных банков.</p>
+
+<section class="status-summary-strip" aria-label="Сводная статистика по текущему статусу обновления">
+    {% for card in dashboard.regularity_cards %}
+        <a class="status-summary-pill {{ card.color }}" href="{{ card.href }}">
+            <span class="status-dot"></span>
+            <span class="status-summary-title">{{ card.title }}</span>
+            <strong>{{ card.count }}</strong>
+        </a>
+    {% endfor %}
+</section>
 
 <section class="panel" style="margin-bottom: var(--space-5);">
     <div class="grid">
@@ -19,7 +29,7 @@
             <strong>{{ dashboard.last_xml_import.started_at|date:"d.m.Y H:i"|default:"Не выполнялся" }}</strong>
         </div>
         <div>
-            <div class="muted">Дашборд рассчитан</div>
+            <div class="muted">Сводка рассчитана</div>
             <strong>{{ dashboard.updated_at|date:"d.m.Y H:i" }}</strong>
         </div>
         <div>
@@ -50,31 +60,66 @@
         <a class="button secondary" href="{% url 'dashboard' %}">Сбросить</a>
     </form>
     {% if dashboard.attention_queue %}
+        <div class="email-copy-toolbar" data-email-copy-toolbar>
+            <button type="button" class="button secondary compact" data-copy-selected-emails disabled>Копировать выбранные e-mail</button>
+            <span class="email-copy-status" data-email-copy-status>Выбрано адресов: 0</span>
+            <button type="button" class="button secondary compact" data-email-clear disabled>Сбросить выбор</button>
+            <label class="email-copy-toggle"><input type="checkbox" data-email-select-all> Выбрать все</label>
+            <button type="button" class="button secondary compact" data-email-select-status="red">SOS</button>
+            <button type="button" class="button secondary compact" data-email-select-status="orange">Связаться</button>
+        </div>
         <div class="table-shell">
-            <table class="operational-table">
+            <table class="operational-table compact-table dashboard-attention-table">
                 <tr>
                     <th><a class="sort-link" href="{% sort_url request 'priority' 'attention_sort' %}">Приоритет <span class="sort-indicator">{% sort_indicator request 'priority' 'attention_sort' %}</span></a></th>
                     <th><a class="sort-link" href="{% sort_url request 'client' 'attention_sort' %}">Клиент <span class="sort-indicator">{% sort_indicator request 'client' 'attention_sort' %}</span></a></th>
                     <th><a class="sort-link" href="{% sort_url request 'distr' 'attention_sort' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' 'attention_sort' %}</span></a></th>
-                    <th><a class="sort-link" href="{% sort_url request 'last_update' 'attention_sort' %}">Последняя дата обновления <span class="sort-indicator">{% sort_indicator request 'last_update' 'attention_sort' %}</span></a></th>
-                    <th><a class="sort-link" href="{% sort_url request 'days' 'attention_sort' %}">Дней без обновления <span class="sort-indicator">{% sort_indicator request 'days' 'attention_sort' %}</span></a></th>
-                    <th><a class="sort-link" href="{% sort_url request 'curator' 'attention_sort' %}">Куратор <span class="sort-indicator">{% sort_indicator request 'curator' 'attention_sort' %}</span></a></th>
-                    <th>Действие</th>
+                    <th><a class="sort-link" href="{% sort_url request 'last_update' 'attention_sort' %}"><span class="desktop-th">Последнее обновление</span><span class="mobile-th">Обновл.</span> <span class="sort-indicator">{% sort_indicator request 'last_update' 'attention_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'days' 'attention_sort' %}"><span class="desktop-th">Дней прошло</span><span class="mobile-th">Дней</span> <span class="sort-indicator">{% sort_indicator request 'days' 'attention_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'email' 'attention_sort' %}">E-mail <span class="sort-indicator">{% sort_indicator request 'email' 'attention_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'phone' 'attention_sort' %}"><span class="desktop-th">Телефон</span><span class="mobile-th">Тел.</span> <span class="sort-indicator">{% sort_indicator request 'phone' 'attention_sort' %}</span></a></th>
                 </tr>
                 {% for row in dashboard.attention_queue %}
                     <tr>
-                        <td class="nowrap"><span class="status-badge {{ row.status.color }}"><span class="status-dot"></span>{{ row.priority }}</span></td>
-                        <td><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
                         <td class="nowrap">
-                            {{ row.distribution.distr_no|default:"-" }}
+                            {% if row.display_status.can_clear_acknowledgement %}
+                                <form class="status-action-form" method="post" action="{% url 'clear_distribution_warning' row.distribution.pk %}" onsubmit="return confirm('Вернуть обычный статус?');">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                    <button type="submit" class="status-badge status-action {{ row.display_status.color }}" title="{{ row.display_status.title }}"><span class="status-dot"></span>{{ row.display_status.label }}</button>
+                                </form>
+                            {% else %}
+                                <form class="status-action-form" method="post" action="{% url 'acknowledge_distribution_warning' row.distribution.pk %}" onsubmit="return confirm('Сменить статус на Предупреждён?');">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                    <button type="submit" class="status-badge status-action {{ row.display_status.color }}"><span class="status-dot"></span>{{ row.priority }}</button>
+                                </form>
+                            {% endif %}
+                        </td>
+                        <td class="client-cell"><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
+                        <td class="nowrap">
+                            {% if row.distribution.distr_no %}
+                                <a class="crm-link" href="https://crm.baltikon.lv/?query=&product={{ row.distribution.distr_no }}" target="_blank" rel="noopener">{{ row.distribution.distr_no }}</a>
+                            {% else %}
+                                -
+                            {% endif %}
                             {% with table_version=row.distribution.distribution_version|table_distribution_version %}
                                 {% if table_version %}<span class="cell-note">{{ table_version }}</span>{% endif %}
                             {% endwith %}
                         </td>
                         <td class="nowrap">{{ row.status.last_update_at|date:"d.m.Y H:i"|default:"-" }}</td>
                         <td class="nowrap">{{ row.status.days_without_update|default:"-" }}</td>
-                        <td class="nowrap">{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
-                        <td class="nowrap"><a class="button secondary compact" href="{% url 'distribution_detail' row.distribution.pk %}">Открыть</a></td>
+                        <td class="contact-cell email-select-cell">
+                            {% if row.distribution.email %}
+                                <div class="email-select">
+                                    <input type="checkbox" data-email-source="{{ row.distribution.email }}" data-email-status="{{ row.status.color }}" aria-label="Выбрать e-mail клиента {{ row.distribution.client_title|default:'Без названия' }}">
+                                    <span class="email-text">{{ row.distribution.email }}</span>
+                                </div>
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+                        <td class="contact-cell">{{ row.distribution.phone|default:"-" }}</td>
                     </tr>
                 {% endfor %}
             </table>
@@ -97,32 +142,53 @@
 <section class="panel">
     <p class="muted" style="margin-top: 0;">Период анализа: {{ dashboard.regularity_settings.analysis_days }} дней. Норма перерыва: {{ dashboard.regularity_settings.allowed_gap_days }} дней. Порог: {{ dashboard.regularity_settings.exceedance_limit }} превышения.</p>
     {% if dashboard.irregular_rows %}
+        <div class="email-copy-toolbar" data-email-copy-toolbar>
+            <button type="button" class="button secondary compact" data-copy-selected-emails disabled>Копировать выбранные e-mail</button>
+            <span class="email-copy-status" data-email-copy-status>Выбрано адресов: 0</span>
+            <button type="button" class="button secondary compact" data-email-clear disabled>Сбросить выбор</button>
+            <label class="email-copy-toggle"><input type="checkbox" data-email-select-all> Выбрать все</label>
+            <button type="button" class="button secondary compact" data-email-select-status="red">SOS</button>
+            <button type="button" class="button secondary compact" data-email-select-status="orange">Связаться</button>
+        </div>
         <div class="table-shell">
-            <table class="operational-table">
+            <table class="operational-table compact-table dashboard-irregular-table">
                 <tr>
                     <th class="client-cell"><a class="sort-link" href="{% sort_url request 'client' 'irregular_sort' %}">Клиент <span class="sort-indicator">{% sort_indicator request 'client' 'irregular_sort' %}</span></a></th>
                     <th class="distr-col"><a class="sort-link" href="{% sort_url request 'distr' 'irregular_sort' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' 'irregular_sort' %}</span></a></th>
-                    <th><a class="sort-link" href="{% sort_url request 'curator' 'irregular_sort' %}">Куратор <span class="sort-indicator">{% sort_indicator request 'curator' 'irregular_sort' %}</span></a></th>
-                    <th><a class="sort-link" href="{% sort_url request 'status' 'irregular_sort' %}">Текущий статус <span class="sort-indicator">{% sort_indicator request 'status' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'curator' 'irregular_sort' %}"><span class="desktop-th">Куратор</span><span class="mobile-th">Кур.</span> <span class="sort-indicator">{% sort_indicator request 'curator' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'status' 'irregular_sort' %}"><span class="desktop-th">Текущий статус</span><span class="mobile-th">Статус</span> <span class="sort-indicator">{% sort_indicator request 'status' 'irregular_sort' %}</span></a></th>
                     <th><a class="sort-link" href="{% sort_url request 'email' 'irregular_sort' %}">E-mail <span class="sort-indicator">{% sort_indicator request 'email' 'irregular_sort' %}</span></a></th>
                     <th><a class="sort-link" href="{% sort_url request 'contact' 'irregular_sort' %}">Контакт <span class="sort-indicator">{% sort_indicator request 'contact' 'irregular_sort' %}</span></a></th>
-                    <th><a class="sort-link" href="{% sort_url request 'phone' 'irregular_sort' %}">Телефон <span class="sort-indicator">{% sort_indicator request 'phone' 'irregular_sort' %}</span></a></th>
-                    <th><a class="sort-link" href="{% sort_url request 'avg_interval' 'irregular_sort' %}">Средний интервал <span class="sort-indicator">{% sort_indicator request 'avg_interval' 'irregular_sort' %}</span></a></th>
-                    <th>Действие</th>
+                    <th><a class="sort-link" href="{% sort_url request 'phone' 'irregular_sort' %}"><span class="desktop-th">Телефон</span><span class="mobile-th">Тел.</span> <span class="sort-indicator">{% sort_indicator request 'phone' 'irregular_sort' %}</span></a></th>
+                    <th><a class="sort-link" href="{% sort_url request 'avg_interval' 'irregular_sort' %}"><span class="desktop-th">Средний интервал</span><span class="mobile-th">Ср. инт.</span> <span class="sort-indicator">{% sort_indicator request 'avg_interval' 'irregular_sort' %}</span></a></th>
+                    <th><span class="desktop-th">Действие</span><span class="mobile-th">Откр.</span></th>
                 </tr>
                 {% for row in dashboard.irregular_rows|slice:":10" %}
                     <tr>
                         <td class="client-cell"><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
                         <td class="nowrap">
-                            {{ row.distribution.distr_no|default:"-" }}
+                            {% if row.distribution.distr_no %}
+                                <a class="crm-link" href="https://crm.baltikon.lv/?query=&product={{ row.distribution.distr_no }}" target="_blank" rel="noopener">{{ row.distribution.distr_no }}</a>
+                            {% else %}
+                                -
+                            {% endif %}
                             {% with table_version=row.distribution.distribution_version|table_distribution_version %}
                                 {% if table_version %}<span class="cell-note">{{ table_version }}</span>{% endif %}
                             {% endwith %}
                         </td>
                         <td class="nowrap">{{ row.distribution.curator_name|default:row.distribution.curator_code|default:"-" }}</td>
-                        <td class="nowrap"><span class="status-badge {{ row.status.color }}"><span class="status-dot"></span>{{ row.status.label }}</span></td>
-                        <td class="contact-cell">{{ row.distribution.email|default:"-" }}</td>
-                        <td>{{ row.distribution.contact_name|default:"-" }}</td>
+                        <td class="nowrap"><span class="status-badge {{ row.display_status.color }}" title="{{ row.display_status.title }}"><span class="status-dot"></span>{{ row.display_status.label }}</span></td>
+                        <td class="contact-cell email-select-cell">
+                            {% if row.distribution.email %}
+                                <div class="email-select">
+                                    <input type="checkbox" data-email-source="{{ row.distribution.email }}" data-email-status="{{ row.status.color }}" aria-label="Выбрать e-mail клиента {{ row.distribution.client_title|default:'Без названия' }}">
+                                    <span class="email-text">{{ row.distribution.email }}</span>
+                                </div>
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+                        <td class="contact-cell">{{ row.distribution.contact_name|default:"-" }}</td>
                         <td class="contact-cell">{{ row.distribution.phone|default:"-" }}</td>
                         <td class="nowrap">{{ row.regularity.average_interval_display }}</td>
                         <td class="nowrap"><a class="button secondary compact" href="{% url 'distribution_detail' row.distribution.pk %}">Открыть</a></td>

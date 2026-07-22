@@ -8,7 +8,21 @@
     <div>
         <h1>{{ distribution.client_title|default:"Без названия" }}</h1>
         <div class="detail-meta">
-            <span class="status-badge {{ status.color }}"><span class="status-dot"></span>{{ status.label }}</span>
+            {% if display_status.can_clear_acknowledgement %}
+                <form class="status-action-form" method="post" action="{% url 'clear_distribution_warning' distribution.pk %}" onsubmit="return confirm('Вернуть обычный статус?');">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" class="status-badge status-action {{ display_status.color }}" title="{{ display_status.title }}"><span class="status-dot"></span>{{ display_status.label }}</button>
+                </form>
+            {% elif display_status.can_acknowledge %}
+                <form class="status-action-form" method="post" action="{% url 'acknowledge_distribution_warning' distribution.pk %}" onsubmit="return confirm('Сменить статус на Предупреждён?');">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" class="status-badge status-action {{ display_status.color }}"><span class="status-dot"></span>{{ display_status.label }}</button>
+                </form>
+            {% else %}
+                <span class="status-badge {{ display_status.color }}"><span class="status-dot"></span>{{ display_status.label }}</span>
+            {% endif %}
             <span class="chip">Distr no.: {{ distribution.distr_no|default:distribution.raw_distr_no|default:"-" }}</span>
             {% if distribution.distribution_version %}<span class="chip">{{ distribution.distribution_version }}</span>{% endif %}
             <span class="chip">Дней: {{ status.days_without_update|default:"-" }}</span>
@@ -16,6 +30,9 @@
         </div>
     </div>
     <div class="actions">
+        {% if distribution.distr_no %}
+            <a class="button secondary" href="https://crm.baltikon.lv/?query=&product={{ distribution.distr_no }}" target="_blank" rel="noopener">Найти в CRM</a>
+        {% endif %}
         <a class="button" href="{% url 'distribution_edit' distribution.pk %}">Редактировать</a>
         {% if distribution.state != "archived" %}
             <a class="button secondary" href="{% url 'archive_distribution' distribution.pk %}">В архив</a>
@@ -150,6 +167,23 @@
             </tr>
         {% empty %}
             <tr><td colspan="6">Нет событий</td></tr>
+        {% endfor %}
+    </table>
+</div>
+
+<h2>Журнал действий по клиенту</h2>
+<div class="table-shell">
+    <table>
+        <tr><th>Дата</th><th>Пользователь</th><th>Действие</th><th>Описание</th></tr>
+        {% for item in action_log %}
+            <tr>
+                <td class="nowrap">{{ item.created_at|date:"d.m.Y H:i" }}</td>
+                <td class="nowrap">{{ item.actor.username|default:"system" }}</td>
+                <td>{{ item.title }}</td>
+                <td>{{ item.description|default:"-" }}</td>
+            </tr>
+        {% empty %}
+            <tr><td colspan="4">Нет сохраненных действий</td></tr>
         {% endfor %}
     </table>
 </div>

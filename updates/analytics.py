@@ -11,8 +11,8 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import ClientDistribution, CuratorAccount, DistributionStatusSnapshot, StatusSnapshot, StatusThreshold, UpdateEvent, XmlImport
-from .regularity import REGULARITY_LABELS, calculate_regularity, format_decimal
-from .status_engine import get_update_status
+from .regularity import REGULARITY_LABELS, calculate_regularity_from_dates, format_decimal
+from .status_engine import update_status_from_latest_event
 
 
 STATUS_ORDER = ["red", "orange", "yellow", "green", "gray"]
@@ -116,6 +116,46 @@ def scoped_distributions(scope: AnalyticsScope):
     return queryset
 
 
+def latest_update_events_by_distr_no(distr_nos):
+    latest = {}
+    if not distr_nos:
+        return latest
+    events = (
+        UpdateEvent.objects.filter(distr_no__in=distr_nos)
+        .order_by("distr_no", "-event_date", "-event_time", "-id")
+    )
+    for event in events:
+        latest.setdefault(event.distr_no, event)
+    return latest
+
+
+def update_dates_by_distr_no(distr_nos, *, today: date, thresholds: StatusThreshold):
+    dates_by_distr_no = defaultdict(list)
+    if not distr_nos:
+        return dates_by_distr_no
+    start_date = today - timedelta(days=thresholds.regularity_analysis_days)
+    rows = (
+        UpdateEvent.objects.filter(
+            distr_no__in=distr_nos,
+            kind__in=["I", "P", "R"],
+            event_date__gte=start_date,
+            event_date__lte=today,
+        )
+        .order_by("distr_no", "event_date")
+        .values_list("distr_no", "event_date")
+        .distinct()
+    )
+    for distr_no, event_date in rows:
+        dates_by_distr_no[distr_no].append(event_date)
+    return dates_by_distr_no
+
+
+def xml_distr_no_set(distr_nos) -> set[str]:
+    if not distr_nos:
+        return set()
+    return set(XmlImport.objects.filter(xml_distr_no__in=distr_nos).values_list("xml_distr_no", flat=True).distinct())
+
+
 def build_portfolio_rows(rows: list[dict], *, curator_code: str = "") -> list[dict]:
     total = len(rows)
     counts = Counter(row["status"].color for row in rows)
@@ -136,10 +176,16 @@ def build_portfolio_rows(rows: list[dict], *, curator_code: str = "") -> list[di
 
 def build_distribution_context(queryset, *, today: date, thresholds: StatusThreshold) -> list[dict]:
     rows = []
-    for distribution in queryset.order_by("client_title", "distr_no", "id"):
-        status = get_update_status(distribution, today=today, thresholds=thresholds)
-        regularity = calculate_regularity(distribution, today=today, thresholds=thresholds)
+    distributions = list(queryset.order_by("client_title", "distr_no", "id"))
+    distr_nos = sorted({distribution.distr_no for distribution in distributions if distribution.distr_no})
+    latest_events = latest_update_events_by_distr_no(distr_nos)
+    update_dates = update_dates_by_distr_no(distr_nos, today=today, thresholds=thresholds)
+    existing_xml_distr_nos = xml_distr_no_set(distr_nos)
+    for distribution in distributions:
+        status = update_status_from_latest_event(latest_events.get(distribution.distr_no), today=today, thresholds=thresholds)
+        regularity = calculate_regularity_from_dates(update_dates.get(distribution.distr_no, []), thresholds=thresholds)
         rows.append({"distribution": distribution, "status": status, "regularity": regularity})
+        rows[-1]["has_xml"] = bool(distribution.distr_no and distribution.distr_no in existing_xml_distr_nos)
     return rows
 
 
@@ -154,12 +200,7 @@ def build_curator_comparison(today: date, thresholds: StatusThreshold) -> list[d
         total = len(rows)
         attention = sum(1 for row in rows if row["status"].color in {"red", "orange"})
         irregular = sum(1 for row in rows if row["regularity"].classification == "irregular")
-        without_xml = sum(
-            1
-            for row in rows
-            if row["distribution"].distr_no
-            and not XmlImport.objects.filter(xml_distr_no=row["distribution"].distr_no).exists()
-        )
+        without_xml = sum(1 for row in rows if row["distribution"].distr_no and not row["has_xml"])
         comparison.append(
             {
                 "code": curator.code,
@@ -202,7 +243,7 @@ def build_sos_duration(rows: list[dict], thresholds: StatusThreshold, curator_co
 
 
 def build_without_xml(rows: list[dict], curator_code: str = "") -> dict:
-    items = [row for row in rows if row["distribution"].distr_no and not XmlImport.objects.filter(xml_distr_no=row["distribution"].distr_no).exists()]
+    items = [row for row in rows if row["distribution"].distr_no and not row["has_xml"]]
     items.sort(key=lambda row: (row["distribution"].curator_name or row["distribution"].curator_code or "", row["distribution"].client_title))
     for row in items:
         row["href"] = distribution_url(q=row["distribution"].distr_no, curator=curator_code)
@@ -455,7 +496,7 @@ def build_curator_load(today: date, thresholds: StatusThreshold) -> list[dict]:
         total = len(rows)
         attention = sum(1 for row in rows if row["status"].color in {"red", "orange"})
         irregular = sum(1 for row in rows if row["regularity"].classification == "irregular")
-        without_xml = sum(1 for row in rows if row["distribution"].distr_no and not XmlImport.objects.filter(xml_distr_no=row["distribution"].distr_no).exists())
+        without_xml = sum(1 for row in rows if row["distribution"].distr_no and not row["has_xml"])
         result.append(
             {
                 "label": curator.display_name,
@@ -472,9 +513,16 @@ def build_curator_load(today: date, thresholds: StatusThreshold) -> list[dict]:
 
 def build_docs_anomalies(queryset, threshold: int) -> list[dict]:
     anomalies = []
-    for distr_no in queryset.exclude(distr_no="").values_list("distr_no", flat=True):
-        events = list(UpdateEvent.objects.filter(distr_no=distr_no).order_by("event_date", "event_time"))
-        distribution = queryset.filter(distr_no=distr_no).first()
+    distributions = list(queryset.exclude(distr_no=""))
+    distribution_by_distr_no = {}
+    for distribution in distributions:
+        distribution_by_distr_no.setdefault(distribution.distr_no, distribution)
+    events_by_distr_no = defaultdict(list)
+    events = UpdateEvent.objects.filter(distr_no__in=distribution_by_distr_no.keys()).order_by("distr_no", "event_date", "event_time")
+    for event in events:
+        events_by_distr_no[event.distr_no].append(event)
+    for distr_no, events in events_by_distr_no.items():
+        distribution = distribution_by_distr_no.get(distr_no)
         for previous, current in zip(events, events[1:]):
             delta = current.docs - previous.docs
             if delta == 0 or delta < 0 or delta >= threshold:
@@ -513,6 +561,7 @@ def build_analytics(user, requested_curator: str = "", today: date | None = None
     max_interval = max(row["regularity"].max_interval_days for row in sufficient_rows if row["regularity"].max_interval_days is not None) if sufficient_rows else None
     portfolio = build_portfolio_rows(rows, curator_code=scope.curator_code)
     gap_buckets = build_gap_buckets(rows, thresholds, curator_code=scope.curator_code)
+    curator_comparison = build_curator_comparison(today, thresholds) if scope.is_admin else []
 
     return {
         "scope": scope,
@@ -523,7 +572,7 @@ def build_analytics(user, requested_curator: str = "", today: date | None = None
         "interval_distribution_count": len(sufficient_rows),
         "portfolio": portfolio,
         "portfolio_donut": donut_gradient(portfolio),
-        "curator_comparison": build_curator_comparison(today, thresholds) if scope.is_admin else [],
+        "curator_comparison": curator_comparison,
         "urgent_clients": build_urgent_clients(rows, curator_code=scope.curator_code),
         "sos_duration": build_sos_duration(rows, thresholds, curator_code=scope.curator_code),
         "new_risks": build_new_risks(scope),
@@ -539,5 +588,5 @@ def build_analytics(user, requested_curator: str = "", today: date | None = None
         "payed_context": build_payed_context(rows, today=today, curator_code=scope.curator_code),
         "without_xml": build_without_xml(rows, curator_code=scope.curator_code),
         "multi_distribution_groups": build_multi_distribution_groups(rows, curator_code=scope.curator_code),
-        "curator_load": build_curator_load(today, thresholds) if scope.is_admin and not scope.curator_code else [],
+        "curator_load": curator_comparison if scope.is_admin and not scope.curator_code else [],
     }

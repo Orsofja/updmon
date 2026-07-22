@@ -47,8 +47,8 @@ class StatusEngineTests(TestCase):
             (31, "green", "Актуально"),
             (32, "yellow", "Внимание"),
             (61, "yellow", "Внимание"),
-            (62, "orange", "Требуется связаться"),
-            (75, "orange", "Требуется связаться"),
+            (62, "orange", "Связаться"),
+            (75, "orange", "Связаться"),
             (76, "red", "SOS"),
         ]
         for days, color, label in cases:

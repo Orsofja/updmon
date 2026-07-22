@@ -79,6 +79,39 @@ class Phase772AnalyticsTests(TestCase):
         self.assertEqual(analytics["total"], 1)
         self.assertEqual(analytics["scope"].curator_label, "Inna")
 
+    def test_curator_dashboard_defaults_to_own_portfolio(self):
+        self.distribution("1101", "Inna Own", curator_code="16", curator_name="Inna")
+        self.distribution("1102", "Tatjana Other", curator_code="10", curator_name="Tatjana")
+        self.client.force_login(self.inna_user)
+
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["dashboard"]["total_current"], 1)
+
+    def test_curator_distribution_list_defaults_to_own_portfolio(self):
+        self.distribution("1201", "Inna Own", curator_code="16", curator_name="Inna")
+        self.distribution("1202", "Tatjana Other", curator_code="10", curator_name="Tatjana")
+        self.client.force_login(self.inna_user)
+
+        response = self.client.get(reverse("distribution_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Inna Own")
+        self.assertNotContains(response, "Tatjana Other")
+
+    def test_curator_export_defaults_to_own_portfolio(self):
+        self.distribution("1301", "Inna Own", curator_code="16", curator_name="Inna")
+        self.distribution("1302", "Tatjana Other", curator_code="10", curator_name="Tatjana")
+        self.client.force_login(self.inna_user)
+
+        response = self.client.get(reverse("export_distributions"))
+
+        workbook = load_workbook(BytesIO(response.content))
+        sheet = workbook.active
+        values = [row[1].value for row in sheet.iter_rows(min_row=2)]
+        self.assertEqual(values, ["Inna Own"])
+
     def test_unassigned_user_gets_no_portfolio_access(self):
         analytics = build_analytics(self.unassigned_user, today=self.today)
 

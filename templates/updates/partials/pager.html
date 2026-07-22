@@ -1,12 +1,13 @@
+{% load sort_links %}
 {% if page.paginator.num_pages > 1 %}
 <div class="pager">
     <span>Страница {{ page.number }} из {{ page.paginator.num_pages }}</span>
     <span class="actions">
         {% if page.has_previous %}
-            <a class="button secondary" href="?page={{ page.previous_page_number }}">Назад</a>
+            <a class="button secondary" href="{% page_url request page.previous_page_number %}">Назад</a>
         {% endif %}
         {% if page.has_next %}
-            <a class="button secondary" href="?page={{ page.next_page_number }}">Вперед</a>
+            <a class="button secondary" href="{% page_url request page.next_page_number %}">Вперед</a>
         {% endif %}
     </span>
 </div>

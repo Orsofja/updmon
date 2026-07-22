@@ -4,6 +4,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from .action_log import log_user_action
 from .models import ClientChangeLog, ClientDistribution, ClientPresenceHistory, ImportIssue, XmlImport
 
 
@@ -65,10 +66,12 @@ def save_client_distribution_form(form, user=None) -> ClientDistribution:
         distribution.manual_overrides = manual_overrides
         distribution.save(update_fields=["manual_overrides", "updated_at"])
         new_values = {field: getattr(distribution, field) for field in EDITABLE_FIELDS}
+        changed_fields = []
         for field in EDITABLE_FIELDS:
             old_value = "" if is_new else stringify(old_values.get(field))
             new_value = stringify(new_values.get(field))
             if is_new or old_value != new_value:
+                changed_fields.append(field)
                 ClientChangeLog.objects.create(
                     distribution=distribution,
                     changed_by=user if getattr(user, "is_authenticated", False) else None,
@@ -76,6 +79,15 @@ def save_client_distribution_form(form, user=None) -> ClientDistribution:
                     old_value=old_value,
                     new_value=new_value,
                 )
+        if changed_fields:
+            log_user_action(
+                actor=user,
+                distribution=distribution,
+                action_type="client_created" if is_new else "client_updated",
+                title="Создана клиентская запись" if is_new else "Изменены данные клиента",
+                description=f"Измененные поля: {', '.join(changed_fields)}",
+                metadata={"fields": changed_fields},
+            )
         linked_xml = link_unmatched_xml_to_distribution(distribution)
         resolve_distribution_number_issues(distribution, user=user)
         if distribution.is_placeholder and distribution.state == ClientDistribution.RecordState.ARCHIVED:
@@ -95,6 +107,14 @@ def save_client_distribution_form(form, user=None) -> ClientDistribution:
                 old_value="0",
                 new_value=str(linked_xml),
             )
+            log_user_action(
+                actor=user,
+                distribution=distribution,
+                action_type="xml_linked",
+                title="Связаны ранее загруженные XML",
+                description=f"Связано XML-импортов: {linked_xml}",
+                metadata={"linked_xml": linked_xml},
+            )
         distribution = merge_primary_placeholder_from_manual_split(form, distribution, user=user)
         for extra_distribution in create_extra_distributions_from_manual_split(form, distribution, user=user):
             linked_xml = link_unmatched_xml_to_distribution(extra_distribution)
@@ -106,6 +126,14 @@ def save_client_distribution_form(form, user=None) -> ClientDistribution:
                     field_name="xml_linked",
                     old_value="0",
                     new_value=str(linked_xml),
+                )
+                log_user_action(
+                    actor=user,
+                    distribution=extra_distribution,
+                    action_type="xml_linked",
+                    title="Связаны ранее загруженные XML",
+                    description=f"Связано XML-импортов: {linked_xml}",
+                    metadata={"linked_xml": linked_xml},
                 )
     return distribution
 
@@ -217,6 +245,14 @@ def clone_distribution_for_distr_no(source: ClientDistribution, distr_no: str, *
         old_value=source.distr_no,
         new_value=distr_no,
     )
+    log_user_action(
+        actor=user,
+        distribution=extra,
+        action_type="distribution_split",
+        title="Создана запись при разделении Distr no.",
+        description=f"Из номера {source.distr_no} создан Distr no. {distr_no}",
+        metadata={"source_distr_no": source.distr_no, "new_distr_no": distr_no},
+    )
     return extra
 
 
@@ -248,6 +284,14 @@ def link_placeholder_to_existing_client(placeholder: ClientDistribution, source:
         field_name="placeholder_linked_to_client",
         old_value=old_title,
         new_value=f"{source.client_title or 'Без названия'} ({source.distr_no})",
+    )
+    log_user_action(
+        actor=user,
+        distribution=placeholder,
+        action_type="placeholder_linked",
+        title="Дистрибутив без клиента связан с клиентом",
+        description=f"Distr no. {placeholder.distr_no} связан с {source.client_title or 'Без названия'}",
+        metadata={"source_distribution_id": source.pk, "source_distr_no": source.distr_no},
     )
     return placeholder
 

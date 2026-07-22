@@ -65,7 +65,7 @@ def update_status_from_latest_event(
     if days_without_update <= thresholds.yellow_max_days:
         return UpdateStatus("yellow", "Внимание", days_without_update, last_update_at, latest.kind)
     if days_without_update <= thresholds.orange_max_days:
-        return UpdateStatus("orange", "Требуется связаться", days_without_update, last_update_at, latest.kind)
+        return UpdateStatus("orange", "Связаться", days_without_update, last_update_at, latest.kind)
     return UpdateStatus("red", "SOS", days_without_update, last_update_at, latest.kind, is_sos=True)
 
 

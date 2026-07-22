@@ -123,6 +123,9 @@ class ClientDistribution(TimeStampedModel):
     tech_temp_dir = models.CharField("директория временных файлов", max_length=512, blank=True)
     tech_info_source_filename = models.CharField("файл технических данных", max_length=255, blank=True)
     tech_info_updated_at = models.DateTimeField("технические данные обновлены", null=True, blank=True)
+    warning_acknowledged_at = models.DateTimeField("предупрежден", null=True, blank=True)
+    warning_acknowledged_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+    warning_acknowledged_from_status = models.CharField("исходный статус предупреждения", max_length=16, blank=True)
 
     class Meta:
         verbose_name = "дистрибутив клиента"
@@ -203,6 +206,49 @@ class ClientChangeLog(TimeStampedModel):
         verbose_name = "изменение клиента"
         verbose_name_plural = "изменения клиентов"
         ordering = ["-created_at"]
+
+
+class UserActionLog(TimeStampedModel):
+    class ActionType(models.TextChoices):
+        CLIENT_CREATED = "client_created", "Создан клиент"
+        CLIENT_UPDATED = "client_updated", "Изменены данные клиента"
+        CLIENT_ARCHIVED = "client_archived", "Клиент перенесен в архив"
+        CLIENT_RESTORED = "client_restored", "Клиент восстановлен"
+        CLIENT_DELETED = "client_deleted", "Клиент удален"
+        PLACEHOLDER_LINKED = "placeholder_linked", "Дистрибутив связан с клиентом"
+        DISTRIBUTION_SPLIT = "distribution_split", "Distr no. разделен"
+        XML_LINKED = "xml_linked", "XML связан с клиентом"
+        WARNING_ACKNOWLEDGED = "warning_acknowledged", "Напоминание о необходимости сделать обновление"
+        WARNING_CLEARED = "warning_cleared", "Отметка предупреждения снята"
+        EXCEL_IMPORTED = "excel_imported", "Импортирован Excel"
+        XML_IMPORTED = "xml_imported", "Импортирован XML"
+        SETTINGS_CHANGED = "settings_changed", "Изменены настройки"
+        USER_CREATED = "user_created", "Создан пользователь"
+        USER_PASSWORD_CHANGED = "user_password_changed", "Изменен пароль пользователя"
+        CURATOR_LINKED = "curator_linked", "Куратор привязан к пользователю"
+
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="action_logs", on_delete=models.SET_NULL)
+    distribution = models.ForeignKey(ClientDistribution, null=True, blank=True, related_name="action_logs", on_delete=models.SET_NULL)
+    action_type = models.CharField("тип действия", max_length=64, choices=ActionType.choices)
+    title = models.CharField("действие", max_length=255)
+    description = models.TextField("описание", blank=True)
+    distribution_distr_no = models.CharField("Distr no.", max_length=32, blank=True, db_index=True)
+    distribution_title = models.CharField("клиент", max_length=255, blank=True)
+    metadata = models.JSONField("детали", default=dict, blank=True)
+
+    class Meta:
+        verbose_name = "действие пользователя"
+        verbose_name_plural = "действия пользователей"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["actor", "created_at"], name="updates_act_actor_944e8d_idx"),
+            models.Index(fields=["distribution", "created_at"], name="updates_act_dist_72fdb1_idx"),
+            models.Index(fields=["action_type", "created_at"], name="updates_act_type_6b5095_idx"),
+        ]
+
+    def __str__(self) -> str:
+        actor = self.actor.username if self.actor else "system"
+        return f"{self.created_at:%Y-%m-%d %H:%M} {actor}: {self.title}"
 
 
 class XmlImport(TimeStampedModel):

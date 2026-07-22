@@ -14,6 +14,14 @@ def sort_url(request, key, param="sort"):
 
 
 @register.simple_tag
+def page_url(request, page_number):
+    query = request.GET.copy()
+    query["page"] = page_number
+    encoded = query.urlencode()
+    return f"?{encoded}" if encoded else "?"
+
+
+@register.simple_tag
 def sort_indicator(request, key, param="sort"):
     current = request.GET.get(param, "")
     if current == key:

@@ -198,6 +198,8 @@ class RegularityInterfaceTests(TestCase):
         return distribution
 
     def test_distribution_list_regularity_filter(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self.client.login(username="tester", password="password")
         self.distribution_with_dates("3001", "Irregular Client", [120, 80, 40])
         self.distribution_with_dates("3002", "Regular Client", [60, 40, 20])
@@ -220,6 +222,8 @@ class RegularityInterfaceTests(TestCase):
         self.assertContains(response, "Превышений нормы")
 
     def test_dashboard_irregular_table_shows_contact_columns(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self.client.login(username="tester", password="password")
         distribution = self.distribution_with_dates("3151", "Contact Irregular", [120, 80, 40])
         distribution.contact_name = "Contact Person"

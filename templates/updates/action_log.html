@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block title %}Журнал действий{% endblock %}
+{% block page_title %}Журнал действий{% endblock %}
+
+{% block content %}
+<div class="section-title" style="margin-top: 0;">
+    <div>
+        <h1>Журнал действий</h1>
+        <p class="page-subtitle">Личные действия пользователя и административный обзор действий сотрудников.</p>
+    </div>
+</div>
+
+<section class="panel filters-panel">
+    <form method="get" class="filters">
+        {% if can_filter_users %}
+            <label><span class="label-text">Пользователь</span>
+                <select name="user">
+                    <option value="">Все пользователи</option>
+                    {% for user in users %}
+                        <option value="{{ user.pk }}" {% if selected_user == user.pk|stringformat:"s" %}selected{% endif %}>{{ user.username }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+        {% endif %}
+        <label><span class="label-text">Тип действия</span>
+            <select name="action">
+                <option value="">Все действия</option>
+                {% for value, label in action_types %}
+                    <option value="{{ value }}" {% if selected_action == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <div class="actions align-end">
+            <button type="submit">Показать</button>
+            <a class="button secondary" href="{% url 'action_log' %}">Сбросить</a>
+        </div>
+    </form>
+</section>
+
+<div class="table-shell">
+    <table class="compact-table">
+        <tr>
+            <th>Дата</th>
+            <th>Пользователь</th>
+            <th>Действие</th>
+            <th>Клиент</th>
+            <th>Описание</th>
+        </tr>
+        {% for item in page.object_list %}
+            <tr>
+                <td class="nowrap">{{ item.created_at|date:"d.m.Y H:i" }}</td>
+                <td class="nowrap">{{ item.actor.username|default:"system" }}</td>
+                <td>{{ item.title }}</td>
+                <td>
+                    {% if item.distribution %}
+                        <a class="table-link" href="{% url 'distribution_detail' item.distribution.pk %}">{{ item.distribution_title|default:item.distribution.client_title|default:"Без названия" }}</a>
+                        {% if item.distribution_distr_no %}<span class="cell-note">Distr no. {{ item.distribution_distr_no }}</span>{% endif %}
+                    {% elif item.distribution_title or item.distribution_distr_no %}
+                        {{ item.distribution_title|default:"-" }}
+                        {% if item.distribution_distr_no %}<span class="cell-note">Distr no. {{ item.distribution_distr_no }}</span>{% endif %}
+                    {% else %}
+                        -
+                    {% endif %}
+                </td>
+                <td>{{ item.description|default:"-" }}</td>
+            </tr>
+        {% empty %}
+            <tr><td colspan="5">Нет действий</td></tr>
+        {% endfor %}
+    </table>
+</div>
+
+{% include "updates/partials/pager.html" %}
+{% endblock %}

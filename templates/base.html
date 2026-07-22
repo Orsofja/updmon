@@ -143,7 +143,7 @@
         .metric .muted, .muted { color: var(--muted); }
         .metric strong { display: block; font-size: 24px; line-height: 1; margin-top: var(--space-1); font-weight: 700; color: var(--text); }
         .metric small { display: block; margin-top: var(--space-2); line-height: 1.35; }
-        .regularity-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-4); }
+        .regularity-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-4); }
         .status-card { min-height: 210px; padding: var(--space-4); display: flex; flex-direction: column; gap: 10px; border-top: 4px solid var(--nodata); color: var(--text); }
         .status-card:hover { text-decoration: none; transform: translateY(-1px); box-shadow: var(--shadow-md); }
         .status-card.green { border-top-color: var(--green); background: linear-gradient(180deg, rgba(22,138,91,.08), #fff 42%); }
@@ -151,6 +151,7 @@
         .status-card.orange { border-top-color: var(--orange); background: linear-gradient(180deg, rgba(227,100,20,.10), #fff 42%); }
         .status-card.red { border-top-color: var(--red); background: linear-gradient(180deg, rgba(217,45,32,.10), #fff 42%); }
         .status-card.gray { border-top-color: var(--nodata); background: linear-gradient(180deg, rgba(100,116,139,.10), #fff 42%); }
+        .status-card.blue { border-top-color: var(--primary); background: linear-gradient(180deg, rgba(29,78,216,.08), #fff 42%); }
         .status-card-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
         .status-card-title { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: var(--font-md); color: var(--text); min-width: 0; }
         .status-card.green .status-dot { color: var(--green); }
@@ -158,10 +159,41 @@
         .status-card.orange .status-dot { color: var(--orange); }
         .status-card.red .status-dot { color: var(--red); }
         .status-card.gray .status-dot { color: var(--nodata); }
+        .status-card.blue .status-dot { color: var(--primary); }
         .status-count { font-size: 32px; font-weight: 700; letter-spacing: 0; }
         .status-meta { display: flex; gap: var(--space-2); flex-wrap: wrap; color: var(--muted); font-size: var(--font-sm); }
         .status-card p { min-height: 54px; font-weight: 400; }
         .status-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 99px; display: inline-block; background: currentColor; }
+        .status-summary-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-3); margin: var(--space-4) 0 var(--space-5); }
+        .status-summary-pill {
+            display: grid;
+            grid-template-columns: auto minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 8px;
+            min-height: 52px;
+            padding: 10px 12px;
+            border: 1px solid var(--border);
+            border-left: 4px solid var(--nodata);
+            border-radius: var(--radius-md);
+            background: #fff;
+            color: var(--text);
+            box-shadow: var(--shadow-sm);
+        }
+        .status-summary-pill:hover { text-decoration: none; box-shadow: var(--shadow-md); }
+        .status-summary-pill.green { border-left-color: var(--green); }
+        .status-summary-pill.yellow { border-left-color: var(--yellow); }
+        .status-summary-pill.orange { border-left-color: var(--orange); }
+        .status-summary-pill.red { border-left-color: var(--red); }
+        .status-summary-pill.gray { border-left-color: var(--nodata); }
+        .status-summary-pill.blue { border-left-color: var(--primary); }
+        .status-summary-pill.green .status-dot { color: var(--green); }
+        .status-summary-pill.yellow .status-dot { color: var(--yellow); }
+        .status-summary-pill.orange .status-dot { color: var(--orange); }
+        .status-summary-pill.red .status-dot { color: var(--red); }
+        .status-summary-pill.gray .status-dot { color: var(--nodata); }
+        .status-summary-pill.blue .status-dot { color: var(--primary); }
+        .status-summary-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .status-summary-pill strong { font-size: 22px; line-height: 1; font-weight: 700; }
         .status-badge, .kind-badge {
             display: inline-flex;
             align-items: center;
@@ -178,6 +210,15 @@
         .status-badge.orange { background: var(--orange-bg); color: var(--orange); }
         .status-badge.red { background: var(--red-bg); color: var(--red); }
         .status-badge.gray { background: var(--nodata-bg); color: var(--nodata); }
+        .status-badge.blue { background: #E8F1FF; color: var(--primary); }
+        .status-action-form { display: inline; margin: 0; }
+        button.status-badge.status-action {
+            min-height: 0;
+            border: 0;
+            font-family: inherit;
+            cursor: pointer;
+        }
+        button.status-badge.status-action:hover { box-shadow: inset 0 0 0 1px currentColor; }
         .kind-badge { background: var(--surface-soft); color: var(--text); border: 1px solid var(--border); }
         .actions, .quick-actions { display: flex; gap: var(--space-3); flex-wrap: wrap; align-items: center; }
         .actions.align-end { align-items: flex-end; }
@@ -266,21 +307,21 @@
         .chip a { color: var(--muted); font-weight: 700; }
         .table-shell { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: #fff; box-shadow: var(--shadow-sm), inset -18px 0 18px -22px rgba(23,32,51,.45); }
         table { width: 100%; border-collapse: separate; border-spacing: 0; background: #fff; }
-        th, td { padding: 11px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; font-size: var(--font-sm); }
-        th { position: sticky; top: 0; background: #F1F5F9; z-index: 2; font-weight: 700; color: #25324A; }
+        th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; font-size: var(--font-sm); line-height: 1.25; }
+        th { position: sticky; top: 0; background: #F1F5F9; z-index: 2; font-weight: 700; color: #25324A; white-space: normal; overflow-wrap: normal; word-break: normal; }
         td { font-weight: 400; }
         tbody tr:nth-child(even) td { background: #FBFCFE; }
         tbody tr:hover td { background: #EFF6FF; }
         .nowrap { white-space: nowrap; }
-        .col-status { min-width: 134px; }
-        .col-client { min-width: 230px; }
-        .col-distr { min-width: 96px; }
-        .col-date { min-width: 148px; white-space: nowrap; }
-        .col-short { min-width: 94px; white-space: nowrap; }
-        .col-wide { min-width: 170px; }
+        .col-status { min-width: 112px; }
+        .col-client { min-width: 190px; max-width: 260px; }
+        .col-distr { min-width: 86px; }
+        .col-date { min-width: 116px; white-space: nowrap; }
+        .col-short { min-width: 74px; white-space: nowrap; }
+        .col-wide { min-width: 132px; max-width: 220px; }
         .distribution-table-shell th:nth-child(1), .distribution-table-shell td:nth-child(1) { position: sticky; left: 0; z-index: 4; }
-        .distribution-table-shell th:nth-child(2), .distribution-table-shell td:nth-child(2) { position: sticky; left: 134px; z-index: 4; }
-        .distribution-table-shell th:nth-child(3), .distribution-table-shell td:nth-child(3) { position: sticky; left: 364px; z-index: 4; }
+        .distribution-table-shell th:nth-child(2), .distribution-table-shell td:nth-child(2) { position: sticky; left: 112px; z-index: 4; }
+        .distribution-table-shell th:nth-child(3), .distribution-table-shell td:nth-child(3) { position: sticky; left: 302px; z-index: 4; }
         .distribution-table-shell td:nth-child(1), .distribution-table-shell td:nth-child(2), .distribution-table-shell td:nth-child(3) { background: #fff; }
         .distribution-table-shell tbody tr:nth-child(even) td:nth-child(1),
         .distribution-table-shell tbody tr:nth-child(even) td:nth-child(2),
@@ -289,14 +330,35 @@
         .distribution-table-shell tbody tr:hover td:nth-child(2),
         .distribution-table-shell tbody tr:hover td:nth-child(3) { background: #EFF6FF; }
         .table-link { color: #0F3D91; font-weight: 400; }
+        .crm-link { color: #0F3D91; text-decoration: underline; text-underline-offset: 2px; }
+        .crm-link:hover { color: var(--primary-dark); }
         .cell-note { display: block; color: var(--muted); font-size: var(--font-xs); margin-top: 3px; white-space: normal; }
         .sort-link { color: inherit; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
         .sort-link:hover { color: var(--primary); text-decoration: none; }
         .sort-indicator { color: var(--primary); font-size: 11px; min-width: 10px; }
         .operational-table th, .operational-table td { white-space: nowrap; }
-        .operational-table .client-cell { white-space: normal; min-width: 160px; }
-        .operational-table .distr-col { min-width: 112px; }
-        .contact-cell { white-space: normal; overflow-wrap: anywhere; min-width: 180px; max-width: 320px; }
+        .operational-table th { white-space: normal; }
+        .operational-table .client-cell { white-space: normal; min-width: 150px; max-width: 240px; }
+        .operational-table .distr-col { min-width: 90px; }
+        .operational-table td.contact-cell { white-space: normal; }
+        .contact-cell { white-space: normal; overflow-wrap: anywhere; word-break: break-word; min-width: 120px; max-width: 240px; }
+        .compact-table th, .compact-table td { padding: 7px 8px; font-size: 13px; }
+        .compact-table .status-badge, .compact-table .kind-badge { padding: 3px 7px; gap: 4px; }
+        .compact-table .button.compact { min-height: 30px; padding: 4px 8px; }
+        .distribution-table .client-cell { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+        .email-copy-toolbar { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3); color: var(--muted); font-size: var(--font-sm); }
+        .email-copy-toolbar button[disabled] { opacity: .55; cursor: not-allowed; }
+        .email-copy-toggle { display: inline-flex; align-items: center; gap: 6px; margin: 0; white-space: nowrap; color: var(--text); }
+        .email-copy-toggle input { width: 15px; height: 15px; }
+        .email-select-cell { min-width: 150px; }
+        .email-select { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; align-items: start; }
+        .email-select input { margin-top: 2px; width: 15px; height: 15px; }
+        .email-text { display: block; min-width: 0; user-select: text; overflow-wrap: anywhere; word-break: break-word; }
+        .email-copy-status.is-ok { color: var(--green); }
+        .email-copy-status.is-error { color: var(--red); }
+        .desktop-th { display: inline; }
+        .mobile-th { display: none; }
+        .stacked-th { line-height: 1.05; }
         .pager { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin-top: var(--space-4); color: var(--muted); }
         .messages { margin-bottom: var(--space-4); }
         .message { background: #ECFDF3; border: 1px solid #ABEFC6; color: #05603A; padding: 12px 14px; border-radius: var(--radius-md); }
@@ -487,6 +549,9 @@
             .topbar-user span { max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .section-title { align-items: stretch; flex-direction: column; }
             .section-title .button { width: 100%; }
+            .status-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+            .status-summary-pill { min-height: 46px; padding: 8px 10px; }
+            .status-summary-pill strong { font-size: 20px; }
             .search-row { grid-template-columns: 1fr 1fr; }
             .search-row input { grid-column: 1 / -1; }
             .search-row button { min-height: 42px; }
@@ -510,7 +575,29 @@
             .empty-state { max-width: 100%; padding: 18px 14px; }
             .empty-state.compact { width: 100%; max-width: 100%; align-items: center; }
             .table-shell { max-width: 100%; overflow-x: auto; }
-            .operational-table, .matrix-table { min-width: 680px; }
+            th, td { padding: 6px 7px; font-size: 12px; line-height: 1.2; }
+            th { line-height: 1.15; }
+            .sort-link { gap: 3px; }
+            .status-badge, .kind-badge { padding: 3px 6px; font-size: 11px; gap: 4px; }
+            .status-dot { width: 7px; height: 7px; }
+            .desktop-th { display: none; }
+            .mobile-th { display: inline; }
+            .stacked-th { display: inline-block; }
+            .distribution-table { min-width: 1180px; }
+            .distribution-table-shell th:nth-child(1), .distribution-table-shell td:nth-child(1),
+            .distribution-table-shell th:nth-child(2), .distribution-table-shell td:nth-child(2),
+            .distribution-table-shell th:nth-child(3), .distribution-table-shell td:nth-child(3) { position: static; left: auto; z-index: auto; }
+            .distribution-table-shell td:nth-child(1),
+            .distribution-table-shell td:nth-child(2),
+            .distribution-table-shell td:nth-child(3) { background: inherit; }
+            .operational-table { min-width: 720px; }
+            .dashboard-attention-table { min-width: 900px; }
+            .dashboard-irregular-table { min-width: 900px; }
+            .matrix-table { min-width: 680px; }
+            .compact-table .contact-cell { min-width: 110px; max-width: 170px; }
+            .compact-table .client-cell { min-width: 130px; max-width: 180px; }
+            .email-copy-toolbar { align-items: stretch; flex-direction: column; }
+            .email-copy-toolbar .button { width: 100%; }
             .desktop-table { display: none; }
             .mobile-card-list { display: flex; flex-direction: column; gap: var(--space-3); }
             .bar-list-row { gap: var(--space-2); }
@@ -526,6 +613,7 @@
             .search-row { grid-template-columns: 1fr; }
             .metrics-grid { grid-template-columns: 1fr; }
             .quick-actions .button { width: 100%; }
+            .status-summary-strip { grid-template-columns: 1fr; }
         }
     </style>
 </head>
@@ -539,7 +627,7 @@
                 <p class="nav-title">Обзор</p>
                 <a class="nav-link {% if request.resolver_match.url_name == 'dashboard' %}is-active{% endif %}" href="{% url 'dashboard' %}">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 13h6V4H4v9zM14 20h6V4h-6v16zM4 20h6v-3H4v3z"/></svg>
-                    Дашборд
+                    Оперативная сводка
                 </a>
                 <a class="nav-link {% if request.resolver_match.url_name == 'distribution_list' or request.resolver_match.url_name == 'distribution_detail' %}is-active{% endif %}" href="{% url 'distribution_list' %}">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M7 6v12"/></svg>
@@ -560,6 +648,7 @@
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 9h16"/><path d="M6 9v10h12V9"/><path d="M8 5h8l2 4H6l2-4z"/><path d="M10 13h4"/></svg>
                     Архив
                 </a>
+                <a class="nav-link {% if request.resolver_match.url_name == 'action_log' %}is-active{% endif %}" href="{% url 'action_log' %}">Журнал действий</a>
             </div>
             <div class="nav-group">
                 <p class="nav-title">Данные</p>
@@ -639,6 +728,99 @@
                 button.setAttribute("aria-expanded", expanded ? "false" : "true");
                 if (panel) panel.classList.toggle("is-open", !expanded);
             });
+        });
+
+        const emailPattern = /[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g;
+        const extractEmails = (source) => (source.match(emailPattern) || []).map((item) => item.trim());
+        const tableForToolbar = (toolbar) => {
+            let node = toolbar.nextElementSibling;
+            while (node && !node.matches(".table-shell")) {
+                node = node.nextElementSibling;
+            }
+            return node || document;
+        };
+        const selectedEmails = (checks) => {
+            const seen = new Set();
+            const result = [];
+            checks.filter((item) => item.checked).forEach((item) => {
+                extractEmails(item.dataset.emailSource || "").forEach((email) => {
+                    const key = email.toLowerCase();
+                    if (!seen.has(key)) {
+                        seen.add(key);
+                        result.push(email);
+                    }
+                });
+            });
+            return result;
+        };
+        const setEmailStatus = (statusItems, message, state) => {
+            statusItems.forEach((item) => {
+                item.textContent = message;
+                item.classList.toggle("is-ok", state === "ok");
+                item.classList.toggle("is-error", state === "error");
+            });
+        };
+        const copyText = async (text) => {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(text);
+                return;
+            }
+            const area = document.createElement("textarea");
+            area.value = text;
+            area.setAttribute("readonly", "");
+            area.style.position = "fixed";
+            area.style.left = "-9999px";
+            document.body.appendChild(area);
+            area.select();
+            document.execCommand("copy");
+            area.remove();
+        };
+        document.querySelectorAll("[data-email-copy-toolbar]").forEach((toolbar) => {
+            const tableScope = tableForToolbar(toolbar);
+            const checks = Array.from(tableScope.querySelectorAll("[data-email-source]"));
+            const copyButton = toolbar.querySelector("[data-copy-selected-emails]");
+            const clearButton = toolbar.querySelector("[data-email-clear]");
+            const selectAll = toolbar.querySelector("[data-email-select-all]");
+            const statusItems = Array.from(toolbar.querySelectorAll("[data-email-copy-status]"));
+            const statusButtons = Array.from(toolbar.querySelectorAll("[data-email-select-status]"));
+            const updateEmailCopyUi = () => {
+                const count = selectedEmails(checks).length;
+                if (copyButton) copyButton.disabled = count === 0;
+                if (clearButton) clearButton.disabled = count === 0;
+                if (selectAll) {
+                    selectAll.checked = checks.length > 0 && checks.every((item) => item.checked);
+                    selectAll.indeterminate = checks.some((item) => item.checked) && !selectAll.checked;
+                }
+                setEmailStatus(statusItems, `Выбрано адресов: ${count}`, "");
+            };
+            checks.forEach((item) => item.addEventListener("change", updateEmailCopyUi));
+            if (copyButton) copyButton.addEventListener("click", async () => {
+                const emails = selectedEmails(checks);
+                if (!emails.length) return;
+                try {
+                    await copyText(emails.join("; "));
+                    setEmailStatus(statusItems, `Скопировано адресов: ${emails.length}`, "ok");
+                } catch (error) {
+                    setEmailStatus(statusItems, "Не удалось скопировать автоматически", "error");
+                }
+            });
+            if (clearButton) clearButton.addEventListener("click", () => {
+                checks.forEach((item) => { item.checked = false; });
+                updateEmailCopyUi();
+            });
+            if (selectAll) selectAll.addEventListener("change", () => {
+                checks.forEach((item) => { item.checked = selectAll.checked; });
+                updateEmailCopyUi();
+            });
+            statusButtons.forEach((button) => {
+                button.addEventListener("click", () => {
+                    checks
+                        .filter((item) => item.dataset.emailStatus === button.dataset.emailSelectStatus)
+                        .forEach((item) => { item.checked = true; });
+                    updateEmailCopyUi();
+                });
+            });
+            updateEmailCopyUi();
         });
     })();
 </script>

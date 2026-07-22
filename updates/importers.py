@@ -114,7 +114,18 @@ def import_xml_content(content: bytes, filename: str, batch: ImportBatch | None 
         }
 
     _finish_batch(batch, owns_batch, success=1 if errors == 0 else 0, warnings=warnings, errors=errors)
+    if errors == 0:
+        reset_warning_acknowledgements()
     return xml_import
+
+
+def reset_warning_acknowledgements() -> int:
+    return ClientDistribution.objects.filter(warning_acknowledged_at__isnull=False).update(
+        warning_acknowledged_at=None,
+        warning_acknowledged_by=None,
+        warning_acknowledged_from_status="",
+        updated_at=timezone.now(),
+    )
 
 
 def technical_info_timestamp(parsed: ParsedXml, xml_import: XmlImport):

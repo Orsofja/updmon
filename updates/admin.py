@@ -12,6 +12,7 @@ from .models import (
     StatusSnapshot,
     StatusThreshold,
     UpdateEvent,
+    UserActionLog,
     XmlImport,
 )
 
@@ -60,6 +61,7 @@ class UpdateEventAdmin(admin.ModelAdmin):
 
 admin.site.register(ClientPresenceHistory)
 admin.site.register(ClientChangeLog)
+admin.site.register(UserActionLog)
 admin.site.register(CuratorAccount)
 admin.site.register(DistributionStatusSnapshot)
 admin.site.register(StatusSnapshot)

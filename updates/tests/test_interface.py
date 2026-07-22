@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, time, timedelta
 from io import BytesIO
 
 from django.contrib.auth import get_user_model
@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 from openpyxl import load_workbook
 
-from updates.models import ClientChangeLog, ClientDistribution, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, UpdateEvent, XmlImport
+from updates.models import ClientChangeLog, ClientDistribution, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, UpdateEvent, UserActionLog, XmlImport
 from updates.tests.test_xml_import import xml_bytes
 
 
@@ -36,7 +36,12 @@ class InterfaceTests(TestCase):
 
     def test_core_pages_render_for_authenticated_user(self):
         self.client.login(username="tester", password="password")
-        distribution = ClientDistribution.objects.create(distr_no="2445", client_title="Client")
+        distribution = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Client",
+            email="client@example.com",
+            phone="+371 20000000",
+        )
         urls = [
             reverse("dashboard"),
             reverse("distribution_list"),
@@ -56,6 +61,182 @@ class InterfaceTests(TestCase):
             with self.subTest(url=url):
                 response = self.client.get(url)
                 self.assertEqual(response.status_code, 200)
+
+        detail = self.client.get(reverse("distribution_detail", args=[distribution.pk]))
+        self.assertContains(detail, "Найти в CRM")
+        self.assertContains(detail, "product=2445")
+
+    def create_distribution_with_update_status(self, *, distr_no, days=None):
+        distribution = ClientDistribution.objects.create(distr_no=distr_no, client_title=f"Client {distr_no}")
+        if days is not None:
+            batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+            xml_import = XmlImport.objects.create(
+                batch=batch,
+                distribution=distribution,
+                source_filename=f"CONS#7_{int(distr_no):05d}.XML",
+                file_distr_no=distr_no,
+                xml_distr_no=distr_no,
+                match_status=XmlImport.MatchStatus.MATCHED,
+            )
+            event_date = timezone.localdate() - timedelta(days=days)
+            UpdateEvent.objects.create(
+                xml_import=xml_import,
+                distr_no=distr_no,
+                event_date=event_date,
+                event_time=time(10, 0),
+                sysdate=event_date,
+                docs=100,
+                kind="I",
+                complect="mono",
+                source_slot="u1",
+            )
+        return distribution
+
+    def test_warning_acknowledgement_allowed_for_red_orange_and_no_data_only(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        red = self.create_distribution_with_update_status(distr_no="9001", days=90)
+        orange = self.create_distribution_with_update_status(distr_no="9002", days=70)
+        gray = self.create_distribution_with_update_status(distr_no="9003")
+        green = self.create_distribution_with_update_status(distr_no="9004", days=5)
+        yellow = self.create_distribution_with_update_status(distr_no="9005", days=40)
+
+        for distribution in [red, orange, gray]:
+            response = self.client.post(reverse("acknowledge_distribution_warning", args=[distribution.pk]))
+            self.assertEqual(response.status_code, 302)
+            distribution.refresh_from_db()
+            self.assertIsNotNone(distribution.warning_acknowledged_at)
+            self.assertEqual(distribution.warning_acknowledged_by, self.user)
+
+        for distribution in [green, yellow]:
+            response = self.client.post(reverse("acknowledge_distribution_warning", args=[distribution.pk]))
+            self.assertEqual(response.status_code, 302)
+            distribution.refresh_from_db()
+            self.assertIsNone(distribution.warning_acknowledged_at)
+
+    def test_warning_acknowledgement_is_displayed_and_kept_in_attention_queue(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        red = self.create_distribution_with_update_status(distr_no="9011", days=90)
+
+        self.client.post(reverse("acknowledge_distribution_warning", args=[red.pk]))
+
+        list_response = self.client.get(reverse("distribution_list"), {"ack": "warned"})
+        self.assertContains(list_response, "Предупреждён")
+        self.assertContains(list_response, "Client 9011")
+
+        dashboard_response = self.client.get(reverse("dashboard"))
+        self.assertContains(dashboard_response, "Предупреждён")
+        self.assertContains(dashboard_response, "Client 9011")
+
+    def test_warning_acknowledgement_can_be_cleared_manually(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        red = self.create_distribution_with_update_status(distr_no="9021", days=90)
+        self.client.post(reverse("acknowledge_distribution_warning", args=[red.pk]))
+
+        response = self.client.post(reverse("clear_distribution_warning", args=[red.pk]))
+
+        self.assertEqual(response.status_code, 302)
+        red.refresh_from_db()
+        self.assertIsNone(red.warning_acknowledged_at)
+        self.assertEqual(red.warning_acknowledged_from_status, "")
+
+    def test_successful_xml_import_resets_warning_acknowledgements(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        red = self.create_distribution_with_update_status(distr_no="9031", days=90)
+        self.client.post(reverse("acknowledge_distribution_warning", args=[red.pk]))
+
+        upload = SimpleUploadedFile("CONS#7_009031.XML", xml_bytes(distr_no="9031"), content_type="text/xml")
+        response = self.client.post(reverse("xml_import"), {"files": [upload]})
+
+        self.assertEqual(response.status_code, 302)
+        red.refresh_from_db()
+        self.assertIsNone(red.warning_acknowledged_at)
+
+    def test_action_log_page_shows_own_actions_for_regular_user(self):
+        other_user = get_user_model().objects.create_user(username="other", password="password")
+        distribution = ClientDistribution.objects.create(distr_no="9041", client_title="Action Client")
+        UserActionLog.objects.create(
+            actor=self.user,
+            distribution=distribution,
+            action_type=UserActionLog.ActionType.CLIENT_UPDATED,
+            title="Own action",
+            distribution_distr_no=distribution.distr_no,
+            distribution_title=distribution.client_title,
+        )
+        UserActionLog.objects.create(
+            actor=other_user,
+            distribution=distribution,
+            action_type=UserActionLog.ActionType.CLIENT_UPDATED,
+            title="Other action",
+            distribution_distr_no=distribution.distr_no,
+            distribution_title=distribution.client_title,
+        )
+
+        self.client.login(username="tester", password="password")
+        response = self.client.get(reverse("action_log"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Own action")
+        self.assertNotContains(response, "Other action")
+
+    def test_staff_action_log_page_can_show_all_users(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        other_user = get_user_model().objects.create_user(username="other", password="password")
+        UserActionLog.objects.create(actor=self.user, action_type=UserActionLog.ActionType.CLIENT_UPDATED, title="Staff action")
+        UserActionLog.objects.create(actor=other_user, action_type=UserActionLog.ActionType.CLIENT_UPDATED, title="Other action")
+
+        self.client.login(username="tester", password="password")
+        response = self.client.get(reverse("action_log"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Staff action")
+        self.assertContains(response, "Other action")
+        self.assertContains(response, "Пользователь")
+
+    def test_client_card_shows_distribution_action_log_for_all_users(self):
+        other_user = get_user_model().objects.create_user(username="other", password="password")
+        distribution = ClientDistribution.objects.create(distr_no="9042", client_title="Action Client")
+        UserActionLog.objects.create(
+            actor=other_user,
+            distribution=distribution,
+            action_type=UserActionLog.ActionType.WARNING_ACKNOWLEDGED,
+            title="Напоминание о необходимости сделать обновление",
+            description="Тестовое действие",
+            distribution_distr_no=distribution.distr_no,
+            distribution_title=distribution.client_title,
+        )
+
+        self.client.login(username="tester", password="password")
+        response = self.client.get(reverse("distribution_detail", args=[distribution.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Журнал действий по клиенту")
+        self.assertContains(response, "Напоминание о необходимости сделать обновление")
+        self.assertContains(response, "other")
+
+    def test_warning_acknowledgement_creates_action_log(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        red = self.create_distribution_with_update_status(distr_no="9043", days=90)
+
+        self.client.post(reverse("acknowledge_distribution_warning", args=[red.pk]))
+
+        self.assertTrue(
+            UserActionLog.objects.filter(
+                actor=self.user,
+                distribution=red,
+                action_type=UserActionLog.ActionType.WARNING_ACKNOWLEDGED,
+            ).exists()
+        )
 
     def test_review_issues_flags_suspicious_merged_distribution_number(self):
         self.client.login(username="tester", password="password")
@@ -276,8 +457,15 @@ class InterfaceTests(TestCase):
         self.assertContains(response, "Клиент отказался от сопровождения")
 
     def test_distribution_export_returns_xlsx(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self.client.login(username="tester", password="password")
-        distribution = ClientDistribution.objects.create(distr_no="2445", client_title="Client")
+        distribution = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Client",
+            email="client@example.com",
+            phone="+371 20000000",
+        )
         batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
         xml_import = XmlImport.objects.create(
             batch=batch,
@@ -321,7 +509,12 @@ class InterfaceTests(TestCase):
 
     def test_distribution_edit_normalizes_distribution_number(self):
         self.client.login(username="tester", password="password")
-        distribution = ClientDistribution.objects.create(distr_no="2445", client_title="Client")
+        distribution = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Client",
+            email="client@example.com",
+            phone="+371 20000000",
+        )
 
         response = self.client.post(
             reverse("distribution_edit", args=[distribution.pk]),
@@ -916,12 +1109,26 @@ class InterfaceTests(TestCase):
         self.assertEqual(curator.user_id, operator.pk)
 
     def test_distribution_table_headers_have_sort_links(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self.client.login(username="tester", password="password")
-        ClientDistribution.objects.create(distr_no="2445", client_title="Client")
+        ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Client",
+            email="first@example.com; second@example.lv",
+        )
 
         response = self.client.get(reverse("distribution_list"))
 
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Копировать выбранные e-mail")
+        self.assertContains(response, "Сбросить выбор")
+        self.assertContains(response, "Выбрать все")
+        self.assertContains(response, 'data-email-select-status="red"')
+        self.assertContains(response, 'data-email-select-status="orange"')
+        self.assertContains(response, 'data-email-source="first@example.com; second@example.lv"')
+        self.assertContains(response, 'data-email-status="gray"')
+        self.assertContains(response, "product=2445")
         self.assertContains(response, "sort=client")
         self.assertContains(response, "sort=distr")
         self.assertContains(response, "sort=contact")
@@ -932,7 +1139,44 @@ class InterfaceTests(TestCase):
         self.assertNotContains(response, "Макс. перерыв")
         self.assertNotContains(response, "Превышений")
 
+    def test_distribution_pagination_preserves_filters_view_and_sort(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        for index in range(30):
+            ClientDistribution.objects.create(
+                distr_no=str(5000 + index),
+                client_title=f"Paged Client {index:02d}",
+                curator_code="16",
+                curator_name="Inna",
+            )
+
+        response = self.client.get(
+            reverse("distribution_list"),
+            {
+                "q": "Paged",
+                "view": "without_xml",
+                "color": "gray",
+                "curator": "16",
+                "xml": "no",
+                "regularity": "insufficient_history",
+                "sort": "-client",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "page=2")
+        self.assertContains(response, "q=Paged")
+        self.assertContains(response, "view=without_xml")
+        self.assertContains(response, "color=gray")
+        self.assertContains(response, "curator=16")
+        self.assertContains(response, "xml=no")
+        self.assertContains(response, "regularity=insufficient_history")
+        self.assertContains(response, "sort=-client")
+
     def test_distribution_list_and_detail_show_distribution_version_and_technical_info(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self.client.login(username="tester", password="password")
         distribution = ClientDistribution.objects.create(
             distr_no="2445",
@@ -963,6 +1207,8 @@ class InterfaceTests(TestCase):
         self.assertContains(detail_response, r"C:\Baltikon\\")
 
     def test_distribution_tables_show_only_network_versions(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self.client.login(username="tester", password="password")
         ClientDistribution.objects.create(distr_no="2445", client_title="Network", distribution_version="Сетевой (5)")
         ClientDistribution.objects.create(distr_no="2446", client_title="Local", distribution_version="Несетевой")
@@ -973,6 +1219,8 @@ class InterfaceTests(TestCase):
         self.assertNotContains(response, "Несетевой")
 
     def test_distribution_table_builds_rows_with_bounded_query_count(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self.client.login(username="tester", password="password")
         batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
         for index in range(12):
@@ -1005,8 +1253,15 @@ class InterfaceTests(TestCase):
         self.assertLessEqual(len(captured), 16)
 
     def test_dashboard_operational_headers_have_sort_links(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self.client.login(username="tester", password="password")
-        distribution = ClientDistribution.objects.create(distr_no="2445", client_title="Client")
+        distribution = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Client",
+            email="client@example.com",
+            phone="+371 20000000",
+        )
         batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
         xml_import = XmlImport.objects.create(
             batch=batch,
@@ -1031,7 +1286,17 @@ class InterfaceTests(TestCase):
         response = self.client.get(reverse("dashboard"))
 
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "status-summary-strip")
+        self.assertContains(response, "?color=orange")
         self.assertContains(response, "attention_sort=client")
+        self.assertContains(response, "attention_sort=email")
+        self.assertContains(response, "attention_sort=phone")
+        self.assertContains(response, "product=2445")
+        self.assertContains(response, 'data-email-source="client@example.com"')
+        self.assertContains(response, 'data-email-status="orange"')
+        self.assertContains(response, "Сбросить выбор")
+        self.assertContains(response, "Выбрать все")
+        self.assertContains(response, "+371 20000000")
         self.assertContains(response, "irregular_sort=client")
 
     def test_analytics_page_shows_operational_sections_without_kind_chart(self):

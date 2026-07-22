@@ -16,19 +16,24 @@ from django.db.models import Count
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import require_POST
 from django.utils import timezone
 
 from .analytics import build_analytics
+from .action_log import log_user_action
 from .client_services import link_placeholder_to_existing_client, save_client_distribution_form, split_merged_distribution_into_existing_client
 from .excel_importer import import_excel_content
 from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, ExcelImportForm, LinkPlaceholderDistributionForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, XmlImportForm
 from .importers import import_xml_content
-from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, StatusThreshold, UpdateEvent, XmlImport
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, StatusThreshold, UpdateEvent, UserActionLog, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity, calculate_regularity_from_dates
 from .status_engine import get_update_status, restore_distribution, status_interval_labels, update_status_from_latest_event
 
 
 KNOWN_CURATOR_CODES = {"10", "16"}
+WARNING_ACK_ALLOWED_COLORS = {"red", "orange", "gray"}
+WARNING_ACK_LABEL = "Предупреждён"
 
 KIND_LABELS = {
     "I": "Интернет-пополнение",
@@ -53,6 +58,7 @@ FILTER_LABELS = {
     "payed": "Срок оплаты",
     "regularity": "Регулярность",
     "attention": "Рабочая очередь",
+    "ack": "Рабочая отметка",
     "days_min": "Дней от",
     "days_max": "Дней до",
 }
@@ -61,7 +67,7 @@ FILTER_VALUE_LABELS = {
     "color": {
         "green": "Актуально",
         "yellow": "Внимание",
-        "orange": "Требуется связаться",
+        "orange": "Связаться",
         "red": "SOS",
         "gray": "Нет данных",
     },
@@ -71,6 +77,7 @@ FILTER_VALUE_LABELS = {
     "payed": {"overdue": "Просрочен", "soon": "Ближайшие 30 дней", "active": "Действует"},
     "regularity": REGULARITY_LABELS,
     "attention": {"1": "Требуют внимания"},
+    "ack": {"warned": WARNING_ACK_LABEL, "normal": "Без отметки"},
     "view": {"attention": "Требуют внимания", "irregular": "Нерегулярные", "without_xml": "Без XML"},
 }
 
@@ -90,6 +97,30 @@ def is_staff_user(user):
 
 def current_distributions():
     return ClientDistribution.objects.exclude(state=ClientDistribution.RecordState.ARCHIVED)
+
+
+def user_curator_account(user):
+    if not user.is_authenticated or user.is_staff or user.is_superuser:
+        return None
+    return CuratorAccount.objects.filter(user=user).first()
+
+
+def scoped_current_distributions(user):
+    queryset = current_distributions()
+    if not user.is_authenticated or user.is_staff or user.is_superuser:
+        return queryset
+    curator_account = user_curator_account(user)
+    if curator_account is None:
+        return queryset.none()
+    return queryset.filter(curator_code=curator_account.code)
+
+
+def available_curators_for_user(user, queryset=None) -> list[dict]:
+    curator_account = user_curator_account(user)
+    if curator_account is not None:
+        return [{"curator_code": curator_account.code, "curator_name": curator_account.display_name}]
+    source = queryset if queryset is not None else current_distributions()
+    return list(source.exclude(curator_code="").values("curator_code", "curator_name").distinct().order_by("curator_code"))
 
 
 def current_duplicate_distr_numbers() -> list[str]:
@@ -246,6 +277,34 @@ def percent(value: int, total: int) -> str:
     return f"{value / total * 100:.1f}%"
 
 
+def is_warning_acknowledged(distribution: ClientDistribution, status) -> bool:
+    return bool(distribution.warning_acknowledged_at and status.color in WARNING_ACK_ALLOWED_COLORS)
+
+
+def display_status(distribution: ClientDistribution, status) -> dict:
+    if is_warning_acknowledged(distribution, status):
+        return {
+            "color": "blue",
+            "label": WARNING_ACK_LABEL,
+            "is_acknowledged": True,
+            "can_acknowledge": False,
+            "can_clear_acknowledgement": True,
+            "original_color": status.color,
+            "original_label": status.label,
+            "title": f"Исходный статус: {status.label}. Отметка действует до следующего XML-импорта.",
+        }
+    return {
+        "color": status.color,
+        "label": status.label,
+        "is_acknowledged": False,
+        "can_acknowledge": status.color in WARNING_ACK_ALLOWED_COLORS,
+        "can_clear_acknowledgement": False,
+        "original_color": status.color,
+        "original_label": status.label,
+        "title": "",
+    }
+
+
 def query_without(request, key: str) -> str:
     params = request.GET.copy()
     params.pop(key, None)
@@ -256,7 +315,7 @@ def query_without(request, key: str) -> str:
 def active_filter_chips(request, curators) -> list[dict]:
     curator_names = {item["curator_code"]: item["curator_name"] or item["curator_code"] for item in curators}
     chips = []
-    for key in ["q", "color", "curator", "kind", "bank", "xml", "payed", "regularity", "attention", "days_min", "days_max"]:
+    for key in ["q", "color", "curator", "kind", "bank", "xml", "payed", "regularity", "ack", "attention", "days_min", "days_max"]:
         value = request.GET.get(key, "")
         if not value:
             continue
@@ -271,7 +330,7 @@ def active_filter_chips(request, curators) -> list[dict]:
 
 
 def additional_filter_count(request) -> int:
-    return sum(1 for key in ["color", "curator", "xml", "payed", "regularity"] if request.GET.get(key, ""))
+    return sum(1 for key in ["color", "curator", "xml", "payed", "regularity", "ack"] if request.GET.get(key, ""))
 
 
 def query_with_params(request, **updates) -> str:
@@ -290,25 +349,34 @@ def add_query(**params) -> str:
     return urlencode({key: value for key, value in params.items() if value not in (None, "")})
 
 
-def regularity_cards(color_counts: dict[str, int], total: int, intervals: dict[str, str]) -> list[dict]:
+def regularity_cards(color_counts: dict[str, int], total: int, intervals: dict[str, str], *, curator_code: str = "") -> list[dict]:
     return [
+        {
+            "color": "blue",
+            "title": WARNING_ACK_LABEL,
+            "count": color_counts.get("blue", 0),
+            "percent": percent(color_counts.get("blue", 0), total),
+            "interval": "до следующего XML-импорта",
+            "description": "С клиентом уже связались",
+            "href": f"{reverse('distribution_list')}?{add_query(ack='warned', curator=curator_code)}",
+        },
         {
             "color": "red",
             "title": "SOS",
-            "count": color_counts["red"],
-            "percent": percent(color_counts["red"], total),
+            "count": color_counts.get("red", 0),
+            "percent": percent(color_counts.get("red", 0), total),
             "interval": intervals["red"],
             "description": "SOS — обновление просрочено",
-            "href": f"{reverse('distribution_list')}?{add_query(color='red')}",
+            "href": f"{reverse('distribution_list')}?{add_query(color='red', curator=curator_code)}",
         },
         {
             "color": "orange",
-            "title": "Требуется связаться",
-            "count": color_counts["orange"],
-            "percent": percent(color_counts["orange"], total),
+            "title": "Связаться",
+            "count": color_counts.get("orange", 0),
+            "percent": percent(color_counts.get("orange", 0), total),
             "interval": intervals["orange"],
-            "description": "Требуется связаться с клиентом",
-            "href": f"{reverse('distribution_list')}?{add_query(color='orange')}",
+            "description": "Связаться с клиентом",
+            "href": f"{reverse('distribution_list')}?{add_query(color='orange', curator=curator_code)}",
         },
         {
             "color": "yellow",
@@ -317,7 +385,7 @@ def regularity_cards(color_counts: dict[str, int], total: int, intervals: dict[s
             "percent": percent(color_counts["yellow"], total),
             "interval": intervals["yellow"],
             "description": "Пора обратить внимание",
-            "href": f"{reverse('distribution_list')}?{add_query(color='yellow')}",
+            "href": f"{reverse('distribution_list')}?{add_query(color='yellow', curator=curator_code)}",
         },
         {
             "color": "green",
@@ -326,16 +394,16 @@ def regularity_cards(color_counts: dict[str, int], total: int, intervals: dict[s
             "percent": percent(color_counts["green"], total),
             "interval": intervals["green"],
             "description": "Обновление актуально",
-            "href": f"{reverse('distribution_list')}?{add_query(color='green')}",
+            "href": f"{reverse('distribution_list')}?{add_query(color='green', curator=curator_code)}",
         },
         {
             "color": "gray",
             "title": "Нет данных",
-            "count": color_counts["gray"],
-            "percent": percent(color_counts["gray"], total),
+            "count": color_counts.get("gray", 0),
+            "percent": percent(color_counts.get("gray", 0), total),
             "interval": intervals["gray"],
             "description": "XML еще не получен или корректная дата обновления отсутствует",
-            "href": f"{reverse('distribution_list')}?{add_query(color='gray')}",
+            "href": f"{reverse('distribution_list')}?{add_query(color='gray', curator=curator_code)}",
         },
     ]
 
@@ -348,11 +416,13 @@ def build_attention_queue(distributions, *, today=None, thresholds=None, curator
         status = get_update_status(distribution, today=today, thresholds=thresholds)
         if status.color not in {"red", "orange"}:
             continue
+        status_display = display_status(distribution, status)
         rows.append(
             {
                 "distribution": distribution,
                 "status": status,
-                "priority": "SOS" if status.color == "red" else "Требуется связаться",
+                "display_status": status_display,
+                "priority": "SOS" if status.color == "red" else "Связаться",
                 "priority_order": 0 if status.color == "red" else 1,
             }
         )
@@ -365,15 +435,48 @@ def build_irregular_rows(distributions, *, today=None, thresholds=None) -> list[
         regularity = calculate_regularity(distribution, today=today, thresholds=thresholds)
         if regularity.classification != "irregular":
             continue
+        status = get_update_status(distribution, today=today, thresholds=thresholds)
         rows.append(
             {
                 "distribution": distribution,
-                "status": get_update_status(distribution, today=today, thresholds=thresholds),
+                "status": status,
+                "display_status": display_status(distribution, status),
                 "regularity": regularity,
             }
         )
     return sorted(
         rows,
+        key=lambda row: (
+            -row["regularity"].exceedance_count,
+            -(row["regularity"].max_interval_days or 0),
+            row["distribution"].client_title,
+        ),
+    )
+
+
+def build_attention_queue_from_rows(rows, *, curator_code: str = "") -> list[dict]:
+    result = []
+    for row in rows:
+        distribution = row["distribution"]
+        status = row["status"]
+        if curator_code and distribution.curator_code != curator_code:
+            continue
+        if status.color not in {"red", "orange"}:
+            continue
+        result.append(
+            {
+                **row,
+                "priority": "SOS" if status.color == "red" else "Связаться",
+                "priority_order": 0 if status.color == "red" else 1,
+            }
+        )
+    return sorted(result, key=lambda row: (row["priority_order"], -(row["status"].days_without_update or 0), row["distribution"].client_title))
+
+
+def build_irregular_rows_from_rows(rows) -> list[dict]:
+    result = [row for row in rows if row["regularity"].classification == "irregular"]
+    return sorted(
+        result,
         key=lambda row: (
             -row["regularity"].exceedance_count,
             -(row["regularity"].max_interval_days or 0),
@@ -442,41 +545,57 @@ def dashboard(request):
     today = timezone.localdate()
     now = timezone.localtime()
     thresholds = StatusThreshold.current()
-    distributions = list(current_distributions())
-    total = len(distributions)
-    color_counts = {"green": 0, "yellow": 0, "orange": 0, "red": 0, "gray": 0}
-    for distribution in distributions:
-        color_counts[get_update_status(distribution, today=today, thresholds=thresholds).color] += 1
+    distributions_qs = scoped_current_distributions(request.user)
+    scoped_curator = user_curator_account(request.user)
+    scoped_curator_code = scoped_curator.code if scoped_curator else ""
+    rows = build_distribution_rows(distributions_qs, params={}, apply_view=False)
+    distributions = [row["distribution"] for row in rows]
+    total = len(rows)
+    color_counts = {"blue": 0, "green": 0, "yellow": 0, "orange": 0, "red": 0, "gray": 0}
+    for row in rows:
+        distribution = row["distribution"]
+        status = row["status"]
+        color_counts[status.color] += 1
+        if is_warning_acknowledged(distribution, status):
+            color_counts["blue"] += 1
 
-    rows_without_distr_no = current_distributions().filter(distr_no="", raw_distr_no="").count()
-    rows_with_invalid_distr_no = current_distributions().filter(distr_no="").exclude(raw_distr_no="").count()
-    duplicate_distr_no = len(current_duplicate_distr_numbers())
-    suspicious_distr_no = sum(1 for distribution in current_distributions().exclude(distr_no="").filter(distr_no__regex=r"^\d{8,}$") if suspicious_distr_no_splits(distribution.distr_no))
-    unknown_curators = current_distributions().exclude(curator_code="").exclude(curator_code__in=KNOWN_CURATOR_CODES).count()
-    without_xml = sum(1 for item in distributions if not XmlImport.objects.filter(xml_distr_no=item.distr_no).exists())
+    rows_without_distr_no = distributions_qs.filter(distr_no="", raw_distr_no="").count()
+    rows_with_invalid_distr_no = distributions_qs.filter(distr_no="").exclude(raw_distr_no="").count()
+    duplicate_distr_no = len(
+        list(
+            distributions_qs.exclude(distr_no="")
+            .values("distr_no")
+            .annotate(count=Count("id"))
+            .filter(count__gt=1)
+            .values_list("distr_no", flat=True)
+        )
+    )
+    suspicious_distr_no = sum(1 for distribution in distributions_qs.exclude(distr_no="").filter(distr_no__regex=r"^\d{8,}$") if suspicious_distr_no_splits(distribution.distr_no))
+    unknown_curators = distributions_qs.exclude(curator_code="").exclude(curator_code__in=KNOWN_CURATOR_CODES).count()
+    without_xml = sum(1 for row in rows if row["distribution"].distr_no and not row["has_xml"])
     bank_errors = BankSnapshot.objects.filter(integrity_status=BankSnapshot.IntegrityStatus.WARNING).count()
-    xml_without_client = current_distributions().filter(is_placeholder=True).count()
-    curators = list(ClientDistribution.objects.exclude(curator_code="").values("curator_code", "curator_name").distinct().order_by("curator_code"))
-    attention_curator = request.GET.get("attention_curator", "")
+    xml_without_client = distributions_qs.filter(is_placeholder=True).count()
+    curators = available_curators_for_user(request.user, distributions_qs)
+    attention_curator = scoped_curator_code or request.GET.get("attention_curator", "")
     attention_query = add_query(view="attention", curator=attention_curator)
     attention_sort = request.GET.get("attention_sort", "")
     irregular_sort = request.GET.get("irregular_sort", "")
-    attention_queue = sort_attention_rows(build_attention_queue(distributions, today=today, thresholds=thresholds, curator_code=attention_curator), attention_sort)
-    irregular_rows = sort_irregular_rows(build_irregular_rows(distributions, today=today, thresholds=thresholds), irregular_sort)
+    attention_queue = sort_attention_rows(build_attention_queue_from_rows(rows, curator_code=attention_curator), attention_sort)
+    irregular_rows = sort_irregular_rows(build_irregular_rows_from_rows(rows), irregular_sort)
 
     dashboard_data = {
         "total_current": total,
         "updated_at": now,
         "last_excel_import": ImportBatch.objects.filter(import_type__in=[ImportBatch.ImportType.EXCEL_FULL, ImportBatch.ImportType.EXCEL_PARTIAL]).order_by("-started_at").first(),
         "last_xml_import": ImportBatch.objects.filter(import_type__in=[ImportBatch.ImportType.XML_SINGLE, ImportBatch.ImportType.XML_MULTIPLE, ImportBatch.ImportType.XML_FOLDER]).order_by("-started_at").first(),
-        "regularity_cards": regularity_cards(color_counts, total, status_interval_labels(thresholds)),
+        "regularity_cards": regularity_cards(color_counts, total, status_interval_labels(thresholds), curator_code=scoped_curator_code),
         "attention_queue": attention_queue,
         "attention_curator": attention_curator,
         "attention_sort": attention_sort,
         "attention_table_url": f"{reverse('distribution_list')}?{attention_query}",
         "irregular_rows": irregular_rows,
         "irregular_sort": irregular_sort,
-        "irregular_table_url": f"{reverse('distribution_list')}?{add_query(view='irregular')}",
+        "irregular_table_url": f"{reverse('distribution_list')}?{add_query(view='irregular', curator=scoped_curator_code)}",
         "regularity_settings": {
             "analysis_days": thresholds.regularity_analysis_days,
             "allowed_gap_days": thresholds.effective_regularity_allowed_gap_days,
@@ -498,13 +617,14 @@ def dashboard(request):
 
 @login_required
 def distribution_list(request):
-    base_rows = build_distribution_rows(current_distributions(), request, apply_view=False)
+    distributions_qs = scoped_current_distributions(request.user)
+    base_rows = build_distribution_rows(distributions_qs, request, apply_view=False)
     view_counts = distribution_view_counts_from_rows(base_rows)
     rows = filter_rows_by_view(base_rows, request.GET.get("view", ""))
     rows = sort_rows(rows, request.GET.get("sort", "client"))
     paginator = Paginator(rows, 25)
     page = paginator.get_page(request.GET.get("page"))
-    curators = list(ClientDistribution.objects.exclude(curator_code="").values("curator_code", "curator_name").distinct().order_by("curator_code"))
+    curators = available_curators_for_user(request.user, distributions_qs)
     return render(
         request,
         "updates/distribution_list.html",
@@ -559,7 +679,7 @@ def email_items(value: str) -> list[dict]:
 
 @login_required
 def export_distributions(request):
-    rows = sort_rows(build_distribution_rows(current_distributions(), request), request.GET.get("sort", "client"))
+    rows = sort_rows(build_distribution_rows(scoped_current_distributions(request.user), request), request.GET.get("sort", "client"))
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = "Distributions"
@@ -569,7 +689,7 @@ def export_distributions(request):
         "Distr no.",
         "Куратор",
         "Последнее обновление",
-        "Дней без обновления",
+        "Дней прошло",
         "Способ",
         "nCat",
         "Статус ИБ",
@@ -587,7 +707,7 @@ def export_distributions(request):
         status = row["status"]
         sheet.append(
             [
-                status.label,
+                row["display_status"]["label"],
                 distribution.client_title,
                 distribution.distr_no,
                 distribution.curator_name or distribution.curator_code,
@@ -628,6 +748,7 @@ def build_distribution_rows(queryset, request=None, params=None, *, apply_view=T
     payed_filter = params.get("payed", "")
     xml_filter = params.get("xml", "")
     regularity_filter = params.get("regularity", "")
+    ack_filter = params.get("ack", "")
     attention_filter = params.get("attention", "")
     days_min = params.get("days_min", "")
     days_max = params.get("days_max", "")
@@ -641,6 +762,7 @@ def build_distribution_rows(queryset, request=None, params=None, *, apply_view=T
 
     for distribution in distributions:
         status = update_status_from_latest_event(latest_events.get(distribution.distr_no), today=today, thresholds=thresholds)
+        status_display = display_status(distribution, status)
         regularity = calculate_regularity_from_dates(update_dates.get(distribution.distr_no, []), thresholds=thresholds)
         latest_snapshot = latest_snapshots.get(distribution.distr_no)
         latest_xml = latest_xml_imports.get(distribution.distr_no)
@@ -650,6 +772,7 @@ def build_distribution_rows(queryset, request=None, params=None, *, apply_view=T
         row = {
             "distribution": distribution,
             "status": status,
+            "display_status": status_display,
             "latest_snapshot": latest_snapshot,
             "latest_xml": latest_xml,
             "has_xml": has_xml,
@@ -678,6 +801,10 @@ def build_distribution_rows(queryset, request=None, params=None, *, apply_view=T
         if xml_filter == "no" and has_xml:
             continue
         if regularity_filter and regularity.classification != regularity_filter:
+            continue
+        if ack_filter == "warned" and not status_display["is_acknowledged"]:
+            continue
+        if ack_filter == "normal" and status_display["is_acknowledged"]:
             continue
         if attention_filter == "1" and status.color not in {"red", "orange"}:
             continue
@@ -846,9 +973,11 @@ def distribution_detail(request, pk):
     distribution = get_object_or_404(ClientDistribution, pk=pk)
     events = list(UpdateEvent.objects.filter(distr_no=distribution.distr_no).order_by("-event_date", "-event_time")[:100])
     latest_snapshot = BankSnapshot.objects.filter(distr_no=distribution.distr_no).order_by("-created_at").first()
+    status = get_update_status(distribution)
     context = {
         "distribution": distribution,
-        "status": get_update_status(distribution),
+        "status": status,
+        "display_status": display_status(distribution, status),
         "regularity": calculate_regularity(distribution),
         "latest_snapshot": latest_snapshot,
         "snapshots": BankSnapshot.objects.filter(distr_no=distribution.distr_no).order_by("-created_at")[:20],
@@ -867,6 +996,7 @@ def distribution_detail(request, pk):
         "xml_imports": XmlImport.objects.filter(xml_distr_no=distribution.distr_no).order_by("-imported_at")[:50],
         "presence": distribution.presence_history.all()[:50],
         "change_log": distribution.change_log.select_related("changed_by")[:50],
+        "action_log": distribution.action_logs.select_related("actor")[:50],
         "merged_distribution_candidates": merged_distribution_candidates_for(distribution),
         "email_items": email_items(distribution.email),
         "phone_items": split_contact_values(distribution.phone),
@@ -875,6 +1005,56 @@ def distribution_detail(request, pk):
         "bank_status_label": BANK_STATUS_LABELS.get(latest_snapshot.integrity_status, latest_snapshot.integrity_status) if latest_snapshot else "Нет данных",
     }
     return render(request, "updates/distribution_detail.html", context)
+
+
+def safe_next_url(request, fallback_name="distribution_detail", fallback_kwargs=None):
+    next_url = request.POST.get("next") or request.META.get("HTTP_REFERER")
+    if next_url and url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
+        return next_url
+    return reverse(fallback_name, kwargs=fallback_kwargs or {})
+
+
+@login_required
+@require_POST
+def acknowledge_distribution_warning(request, pk):
+    distribution = get_object_or_404(ClientDistribution, pk=pk)
+    status = get_update_status(distribution)
+    if status.color not in WARNING_ACK_ALLOWED_COLORS:
+        messages.warning(request, "Отметку «Предупреждён» можно поставить только для SOS, «Связаться» или «Нет данных».")
+        return redirect(safe_next_url(request, fallback_kwargs={"pk": distribution.pk}))
+
+    distribution.warning_acknowledged_at = timezone.now()
+    distribution.warning_acknowledged_by = request.user
+    distribution.warning_acknowledged_from_status = status.color
+    distribution.save(update_fields=["warning_acknowledged_at", "warning_acknowledged_by", "warning_acknowledged_from_status", "updated_at"])
+    log_user_action(
+        actor=request.user,
+        distribution=distribution,
+        action_type=UserActionLog.ActionType.WARNING_ACKNOWLEDGED,
+        title="Напоминание о необходимости сделать обновление",
+        description=f"Исходный статус: {status.label}",
+        metadata={"status_color": status.color, "status_label": status.label},
+    )
+    messages.success(request, "Клиент отмечен как предупреждённый до следующего XML-импорта.")
+    return redirect(safe_next_url(request, fallback_kwargs={"pk": distribution.pk}))
+
+
+@login_required
+@require_POST
+def clear_distribution_warning(request, pk):
+    distribution = get_object_or_404(ClientDistribution, pk=pk)
+    distribution.warning_acknowledged_at = None
+    distribution.warning_acknowledged_by = None
+    distribution.warning_acknowledged_from_status = ""
+    distribution.save(update_fields=["warning_acknowledged_at", "warning_acknowledged_by", "warning_acknowledged_from_status", "updated_at"])
+    log_user_action(
+        actor=request.user,
+        distribution=distribution,
+        action_type=UserActionLog.ActionType.WARNING_CLEARED,
+        title="Снята отметка «Предупреждён»",
+    )
+    messages.success(request, "Отметка «Предупреждён» снята.")
+    return redirect(safe_next_url(request, fallback_kwargs={"pk": distribution.pk}))
 
 
 def can_delete_erroneous_distribution(distribution: ClientDistribution) -> bool:
@@ -921,6 +1101,14 @@ def delete_placeholder_distribution(request, pk):
                 "created_by": request.user if request.user.is_authenticated else None,
             },
         )
+    log_user_action(
+        actor=request.user,
+        distribution=distribution,
+        action_type=UserActionLog.ActionType.CLIENT_DELETED,
+        title="Удален дистрибутив без клиента",
+        description=f"Distr no. {distr_no} удален из рабочей базы, XML-журналы сохранены.",
+        metadata={"distr_no": distr_no, "is_placeholder": True},
+    )
     distribution.delete()
     messages.success(request, f"Дистрибутив без клиента {distr_no} удалён из рабочей базы. Журнал XML сохранён.")
     return redirect("review_issues")
@@ -953,6 +1141,14 @@ def delete_erroneous_distribution(request, pk):
             "deleted_by": request.user.username,
         },
     )
+    log_user_action(
+        actor=request.user,
+        distribution=distribution,
+        action_type=UserActionLog.ActionType.CLIENT_DELETED,
+        title="Удалена ошибочная Excel-запись",
+        description=f"{title} ({distr_no}) удален как ошибочная запись без XML-истории.",
+        metadata={"distr_no": distr_no, "client_title": title},
+    )
     distribution.delete()
     messages.success(request, f"Ошибочная запись {title} ({distr_no}) удалена. XML-истории по этому номеру не было.")
     return redirect("distribution_list")
@@ -982,6 +1178,14 @@ def split_merged_distribution(request, pk, merged_pk):
         messages.error(request, "Склеенный Distr no. не удалось однозначно сопоставить с этим клиентом.")
         return redirect("distribution_detail", pk=source.pk)
     primary = split_merged_distribution_into_existing_client(merged, source, valid_split, user=request.user)
+    log_user_action(
+        actor=request.user,
+        distribution=primary,
+        action_type=UserActionLog.ActionType.DISTRIBUTION_SPLIT,
+        title="Разделен склеенный Distr no.",
+        description=f"Склеенный Distr no. {merged.distr_no} разнесен на {'; '.join(valid_split)}.",
+        metadata={"merged_distr_no": merged.distr_no, "parts": valid_split},
+    )
     messages.success(request, f"Склеенный Distr no. разнесён: {'; '.join(valid_split)}.")
     return redirect("distribution_detail", pk=primary.pk)
 
@@ -1008,6 +1212,14 @@ def archive_distribution(request, pk):
             event_date=timezone.localdate(),
             note=full_note,
         )
+        log_user_action(
+            actor=request.user,
+            distribution=distribution,
+            action_type=UserActionLog.ActionType.CLIENT_ARCHIVED,
+            title="Клиент перенесен в архив",
+            description=full_note,
+            metadata={"reason": form.cleaned_data["reason"]},
+        )
         messages.success(request, "Запись перенесена в архив.")
         return redirect("distribution_detail", pk=distribution.pk)
     return render(request, "updates/distribution_archive.html", {"form": form, "distribution": distribution})
@@ -1019,6 +1231,13 @@ def excel_import(request):
     if request.method == "POST" and form.is_valid():
         upload = form.cleaned_data["file"]
         batch = import_excel_content(upload.read(), upload.name, mode=form.cleaned_data["mode"], uploaded_by=request.user)
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.EXCEL_IMPORTED,
+            title="Импортирован Excel",
+            description=f"Файл: {upload.name}. Строк: {batch.success_items}, предупреждений: {batch.warning_items}, ошибок: {batch.error_items}.",
+            metadata={"batch_id": batch.pk, "filename": upload.name, "mode": form.cleaned_data["mode"]},
+        )
         messages.success(request, f"Импорт Excel завершен: строк {batch.success_items}, предупреждений {batch.warning_items}, ошибок {batch.error_items}.")
         return redirect("import_log")
     return render(request, "updates/import_excel.html", {"form": form})
@@ -1048,6 +1267,13 @@ def xml_import(request):
             batch.status = ImportBatch.Status.COMPLETED
         batch.finished_at = timezone.now()
         batch.save(update_fields=["status", "finished_at", "updated_at"])
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.XML_IMPORTED,
+            title="Импортирован XML",
+            description=f"Файлов: {batch.total_items}, предупреждений: {batch.warning_items}, ошибок: {batch.error_items}.",
+            metadata={"batch_id": batch.pk, "files": len(files)},
+        )
         messages.success(request, f"Импорт XML завершен: файлов {batch.total_items}, предупреждений {batch.warning_items}, ошибок {batch.error_items}.")
         return redirect("import_log")
     return render(request, "updates/import_xml.html", {"form": form, "max_files": settings.DATA_UPLOAD_MAX_NUMBER_FILES})
@@ -1072,6 +1298,38 @@ def import_log(request):
     batches = ImportBatch.objects.all().order_by("-started_at")
     page = Paginator(batches, 30).get_page(request.GET.get("page"))
     return render(request, "updates/import_log.html", {"page": page})
+
+
+@login_required
+def action_log(request):
+    queryset = UserActionLog.objects.select_related("actor", "distribution").order_by("-created_at")
+    users = get_user_model().objects.filter(action_logs__isnull=False).distinct().order_by("username")
+    selected_user = request.GET.get("user", "")
+    selected_action = request.GET.get("action", "")
+
+    if request.user.is_staff or request.user.is_superuser:
+        if selected_user:
+            queryset = queryset.filter(actor_id=selected_user)
+    else:
+        queryset = queryset.filter(actor=request.user)
+        selected_user = str(request.user.pk)
+
+    if selected_action:
+        queryset = queryset.filter(action_type=selected_action)
+
+    page = Paginator(queryset, 50).get_page(request.GET.get("page"))
+    return render(
+        request,
+        "updates/action_log.html",
+        {
+            "page": page,
+            "users": users,
+            "selected_user": selected_user,
+            "selected_action": selected_action,
+            "action_types": UserActionLog.ActionType.choices,
+            "can_filter_users": request.user.is_staff or request.user.is_superuser,
+        },
+    )
 
 
 @login_required
@@ -1104,6 +1362,12 @@ def restore_archived(request, pk):
     distribution = get_object_or_404(ClientDistribution, pk=pk, state=ClientDistribution.RecordState.ARCHIVED)
     if request.method == "POST":
         restore_distribution(distribution)
+        log_user_action(
+            actor=request.user,
+            distribution=distribution,
+            action_type=UserActionLog.ActionType.CLIENT_RESTORED,
+            title="Клиент восстановлен из архива",
+        )
         messages.success(request, "Запись восстановлена из архива.")
     return redirect("archive")
 
@@ -1114,6 +1378,12 @@ def threshold_settings(request):
     form = StatusThresholdForm(request.POST or None, instance=thresholds)
     if request.method == "POST" and form.is_valid():
         form.save()
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.SETTINGS_CHANGED,
+            title="Изменены настройки порогов",
+            metadata={"form": "StatusThresholdForm"},
+        )
         messages.success(request, "Пороги сохранены.")
         return redirect("threshold_settings")
     return render(request, "updates/threshold_settings.html", {"form": form})
@@ -1136,8 +1406,22 @@ def user_create(request):
             curator = CuratorAccount.objects.get(code=curator_code)
             curator.user = user
             curator.save(update_fields=["user", "updated_at"])
+            log_user_action(
+                actor=request.user,
+                action_type=UserActionLog.ActionType.USER_CREATED,
+                title="Создан пользователь",
+                description=f"Создан пользователь {user.username}, привязан к куратору {curator.display_name}.",
+                metadata={"username": user.username, "curator_code": curator.code},
+            )
             messages.success(request, f"Пользователь {user.username} создан и назначен куратором {curator.display_name}.")
         else:
+            log_user_action(
+                actor=request.user,
+                action_type=UserActionLog.ActionType.USER_CREATED,
+                title="Создан пользователь",
+                description=f"Создан пользователь {user.username}.",
+                metadata={"username": user.username},
+            )
             messages.success(request, f"Пользователь {user.username} создан.")
         return redirect("user_list")
     return render(request, "updates/user_form.html", {"form": form})
@@ -1149,6 +1433,13 @@ def user_password_change(request, pk):
     form = StaffPasswordChangeForm(target_user, request.POST or None)
     if request.method == "POST" and form.is_valid():
         form.save()
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.USER_PASSWORD_CHANGED,
+            title="Изменен пароль пользователя",
+            description=f"Изменен пароль пользователя {target_user.username}.",
+            metadata={"username": target_user.username},
+        )
         messages.success(request, f"Пароль пользователя {target_user.username} изменён.")
         return redirect("user_list")
     return render(request, "updates/user_password_form.html", {"form": form, "target_user": target_user})
@@ -1160,6 +1451,14 @@ def curator_account_edit(request, code):
     form = CuratorAccountForm(request.POST or None, instance=curator_account)
     if request.method == "POST" and form.is_valid():
         form.save()
+        linked_username = curator_account.user.username if curator_account.user else ""
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.CURATOR_LINKED,
+            title="Куратор привязан к пользователю",
+            description=f"Куратор {curator_account.display_name} привязан к пользователю {linked_username or 'не задан'}.",
+            metadata={"curator_code": curator_account.code, "username": linked_username},
+        )
         messages.success(request, f"Куратор {curator_account.display_name} привязан к выбранной учётке.")
         return redirect("user_list")
     return render(request, "updates/curator_account_form.html", {"form": form, "curator_account": curator_account})

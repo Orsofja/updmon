@@ -152,7 +152,7 @@ class StatusThresholdForm(forms.ModelForm):
         self.fields["yellow_max_days"].label = "Желтый до дней"
         self.fields["yellow_max_days"].help_text = "Последний день статуса «Внимание»."
         self.fields["orange_max_days"].label = "Оранжевый до дней"
-        self.fields["orange_max_days"].help_text = "Последний день статуса «Требуется связаться»."
+        self.fields["orange_max_days"].help_text = "Последний день статуса «Связаться»."
         self.fields["archive_after_days"].label = "Архивировать через дней"
         self.fields["archive_after_days"].help_text = "Применяется к клиентам, исчезнувшим из полного Excel, и старым XML без найденного клиента."
         self.fields["regularity_analysis_days"].label = "Период анализа регулярности"
