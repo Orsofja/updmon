@@ -2,21 +2,31 @@
 
 Дата подготовки и проверки: 22.07.2026.
 
-Статус: паспорт release commit `v0.4.0` по текущему локальному состоянию. Tag `v0.4.0` еще не создавался.
+Статус: функциональный release commit `v0.4.0` создан локально. Этот паспорт финализируется отдельным docs-only commit поверх функционального commit. Tag `v0.4.0` еще не создавался и должен быть создан после docs-only commit на итоговый HEAD.
 
-Release commit message:
+Функциональный release commit:
 
-```text
-Release v0.4.0 operational workflow and action log
-```
+- message: `Release v0.4.0 operational workflow and action log`;
+- short hash: `5157f93`;
+- full hash: `5157f937c237cd6c88d09825bb991e4397f348ef`.
 
-Точный hash release commit фиксируется после создания commit и указывается в итоговом отчете.
+Docs-only commit:
+
+- message: `Finalize v0.4.0 transfer passport`;
+- hash не фиксируется в этом документе, чтобы паспорт не зависел от собственного commit hash.
+
+Tag:
+
+- `v0.4.0` должен быть создан после docs-only commit;
+- tag должен указывать на итоговый HEAD, включающий функциональные изменения и финальный паспорт.
 
 ## 1. Исходная точка
 
 - Последний опубликованный релиз: `v0.3.0`.
-- Текущий локальный HEAD перед release commit: `65aa159 Release v0.3.0 with production database transfer passport`.
-- Рабочее дерево содержит изменения будущего `v0.4.0`.
+- Функциональный release commit: `5157f93 Release v0.4.0 operational workflow and action log`.
+- Полный hash функционального release commit: `5157f937c237cd6c88d09825bb991e4397f348ef`.
+- Финальный паспорт фиксируется отдельным docs-only commit `Finalize v0.4.0 transfer passport`.
+- Итоговый tag `v0.4.0` должен быть создан после docs-only commit.
 - VPS, Cloudflare и production-база в ходе этой подготовки не изменялись.
 
 ## 2. Состав изменений v0.4.0
@@ -328,9 +338,12 @@ https://crm.baltikon.lv/?query=&product=1445
 - `makemigrations --check --dry-run`: OK, `No changes detected`.
 - Docker Compose config: OK.
 - Полный набор тестов: `143 tests OK`.
-- `git diff --check`: ошибок whitespace не выявлено; есть только предупреждения Windows о будущей замене LF на CRLF в нескольких файлах шаблонов.
-- `git diff --stat v0.3.0`: 19 файлов, 1226 insertions, 135 deletions.
-- `git diff --name-status v0.3.0`: проверен.
+- Функциональный release commit: `5157f93 Release v0.4.0 operational workflow and action log`.
+- Полный hash функционального release commit: `5157f937c237cd6c88d09825bb991e4397f348ef`.
+- `git diff --check v0.3.0..5157f937c237cd6c88d09825bb991e4397f348ef`: OK, ошибок whitespace не выявлено.
+- `git diff --stat v0.3.0..5157f937c237cd6c88d09825bb991e4397f348ef`: 24 файла, 1936 insertions, 135 deletions.
+- `git diff --name-status v0.3.0..5157f937c237cd6c88d09825bb991e4397f348ef`: проверен.
+- После docs-only commit итоговый `git log`, `git rev-parse HEAD`, `git status` и итоговый diff `v0.3.0..HEAD` проверяются повторно.
 - Проверка отслеживаемых клиентских/секретных файлов:
   - `.env`: не отслеживается;
   - реальные XLS/XLSX/XML: не отслеживаются;
@@ -339,12 +352,23 @@ https://crm.baltikon.lv/?query=&product=1445
   - acceptance-артефакты: не отслеживаются;
   - backup-каталоги: не отслеживаются.
 
-Проверка секретов по измененным файлам:
+Проверка секретов по финальному diff `v0.3.0..HEAD`:
 
 - найдены только тестовые файлы с учебными паролями для автотестов;
 - реальных паролей, токенов, session cookie и приватных ключей среди изменений не обнаружено.
 
 ## 15. Git diff после v0.3.0
+
+Функциональный release diff `v0.3.0..5157f937c237cd6c88d09825bb991e4397f348ef` включает 24 файла:
+
+- 19 измененных файлов;
+- 5 новых файлов.
+
+Итоговый stat:
+
+```text
+24 files changed, 1936 insertions(+), 135 deletions(-)
+```
 
 Измененные файлы:
 
