@@ -53,7 +53,12 @@ docs/phase_7_5d_exports/
 docs/phase_7_5d_exports/*.xlsx
 mail_outbox/
 var/mail_outbox/
+var/update_packages/
+update_packages/
 *.eml
+*.ANS
+*.ans
+*.zip
 
 # Generated screenshots/HTML may contain real acceptance client data
 docs/phase_*_screenshots/

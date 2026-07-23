@@ -17,6 +17,7 @@ from django.utils import timezone
 from .action_log import log_user_action
 from .email_preparation import ensure_user_can_access_distribution, snapshot_fingerprint
 from .models import EmailSendAttempt, OutgoingEmail, UserActionLog
+from .update_packages import is_within_mb_limit, sha256_file
 
 
 SAFE_BACKENDS = {"file", "locmem"}
@@ -89,6 +90,18 @@ def validate_queueable_email(email: OutgoingEmail, *, actor=None) -> None:
         raise MailQueueError("Канал письма не активен.")
     if email.confirmed_fingerprint and snapshot_fingerprint(email) != email.confirmed_fingerprint:
         raise MailQueueError("Снимок письма изменен.")
+    if email.package_id:
+        if email.package.status in {"revoked", "expired"}:
+            raise MailQueueError("Комплект письма отозван или просрочен.")
+        if email.package.sendability() == "blocked":
+            raise MailQueueError("Комплект письма просрочен.")
+        try:
+            attachment = email.attachment_snapshot
+        except OutgoingEmail.attachment_snapshot.RelatedObjectDoesNotExist as exc:
+            raise MailQueueError("Для письма с комплектом нет подтвержденного снимка вложения.") from exc
+        zip_path = Path(attachment.zip_storage_path)
+        if not zip_path.exists() or sha256_file(zip_path) != attachment.sha256:
+            raise MailQueueError("ZIP-вложение не найдено или изменено после подтверждения.")
     if _active_attempt_exists(email):
         raise MailQueueError("Письмо уже обрабатывается.")
 
@@ -129,6 +142,20 @@ def build_mime_message(email: OutgoingEmail) -> bytes:
     message["Subject"] = email.subject_snapshot
     message.set_content(email.text_body_snapshot or "", charset="utf-8")
     message.add_alternative(email.html_body_snapshot or "", subtype="html", charset="utf-8")
+    if email.package_id:
+        try:
+            attachment = email.attachment_snapshot
+        except OutgoingEmail.attachment_snapshot.RelatedObjectDoesNotExist as exc:
+            raise PermanentMailQueueError("Для письма с комплектом нет подтвержденного снимка вложения.") from exc
+        zip_path = Path(attachment.zip_storage_path)
+        if not zip_path.exists() or sha256_file(zip_path) != attachment.sha256:
+            raise PermanentMailQueueError("ZIP-вложение не найдено или изменено после подтверждения.")
+        with open(zip_path, "rb") as handle:
+            message.add_attachment(handle.read(), maintype="application", subtype="zip", filename=attachment.filename)
+        mime_bytes = message.as_bytes()
+        if not is_within_mb_limit(len(mime_bytes), int(getattr(settings, "EMAIL_MIME_MAX_SIZE_MB", 10))):
+            raise PermanentMailQueueError("Полный размер MIME-письма превышает лимит.")
+        return mime_bytes
     return message.as_bytes()
 
 

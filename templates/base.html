@@ -406,6 +406,8 @@
         .empty-state.compact { min-height: 76px; padding: 16px 20px; max-width: 760px; display: flex; flex-direction: column; justify-content: center; align-items: center; }
         .empty-state.compact strong { font-size: var(--font-md); margin-bottom: 4px; }
         .technical-note { color: var(--muted); font-size: var(--font-xs); margin-top: var(--space-1); }
+        .technical { color: var(--muted); font-family: Consolas, "Courier New", monospace; font-size: var(--font-xs); overflow-wrap: anywhere; }
+        .form-stack { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
         .problem-badge { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; background: var(--surface-soft); font-size: var(--font-xs); font-weight: 400; color: var(--text); }
         .button.compact, button.compact { min-height: 32px; padding: 5px 10px; font-size: var(--font-sm); }
         .archive-search { max-width: 780px; }
@@ -691,6 +693,7 @@
                 <a class="nav-link {% if request.resolver_match.url_name == 'xml_import' %}is-active{% endif %}" href="{% url 'xml_import' %}">Импорт XML</a>
                 <a class="nav-link {% if request.resolver_match.url_name == 'import_log' %}is-active{% endif %}" href="{% url 'import_log' %}">Журнал импортов</a>
                 <a class="nav-link {% if request.resolver_match.url_name == 'communication_email_list' %}is-active{% endif %}" href="{% url 'communication_email_list' %}">Журнал писем</a>
+                <a class="nav-link {% if request.resolver_match.url_name == 'update_package_list' or request.resolver_match.url_name == 'update_package_detail' or request.resolver_match.url_name == 'update_package_upload' %}is-active{% endif %}" href="{% url 'update_package_list' %}">Комплекты пополнения</a>
             </div>
             <div class="nav-group">
                 <p class="nav-title">Настройки</p>

@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+
+{% block title %}Комплект пополнения{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>{{ package.title }}</h1>
+        <p>Версия {{ package.version_number }} · {{ package.valid_from|date:"d.m.Y" }} · {{ package.get_status_display }}</p>
+    </div>
+    <div class="button-row">
+        <a class="button secondary" href="{% url 'update_package_list' %}">К комплектам</a>
+        {% if can_download_packages and package.zip_storage_path %}
+            <a class="button secondary" href="{% url 'update_package_download_zip' package.pk %}">Скачать ZIP</a>
+        {% endif %}
+    </div>
+</div>
+
+<div class="grid">
+    <section class="panel">
+        <h2>Состояние</h2>
+        <dl class="definition-list">
+            <dt>Статус</dt><dd>{{ package.get_status_display }}</dd>
+            <dt>Проверка</dt><dd>{{ package.get_validation_status_display }}</dd>
+            <dt>Возраст</dt><dd>{{ package.age_days }} дней</dd>
+            <dt>Можно в e-mail</dt><dd>{% if package.email_usable %}Да{% else %}Нет{% endif %}</dd>
+            <dt>Fingerprint</dt><dd class="technical">{{ package.package_fingerprint|default:"-" }}</dd>
+        </dl>
+        {% if package.validation_messages %}
+            <div class="message warning">
+                {% for item in package.validation_messages %}
+                    <div>{{ item }}</div>
+                {% endfor %}
+            </div>
+        {% endif %}
+        {% if can_manage_packages %}
+            {% if package.status == "active" %}
+                <div class="message success">Текущий активный комплект</div>
+            {% elif package.status == "draft" or package.status == "stale" %}
+                {% if package_sendability == "blocked" or package_sendability == "future" %}
+                    <div class="message warning">Активация недоступна для будущего или просроченного комплекта.</div>
+                {% elif package.email_usable %}
+                    <form method="post" action="{% url 'update_package_activate' package.pk %}" class="form-stack">
+                        {% csrf_token %}
+                        {% if package_sendability == "admin_confirmation_required" %}
+                            <label>Причина административного подтверждения
+                                <textarea name="override_reason" rows="2">{{ package.admin_override_reason }}</textarea>
+                            </label>
+                        {% endif %}
+                        <button class="button primary" type="submit">Сделать активным</button>
+                    </form>
+                {% else %}
+                    <div class="message warning">Комплект корректен, но не подходит для e-mail из-за размера.</div>
+                {% endif %}
+            {% endif %}
+            {% if package.status != "revoked" %}
+                <form method="post" action="{% url 'update_package_revoke' package.pk %}" class="form-stack" onsubmit="return confirm('Отозвать комплект пополнения?');">
+                    {% csrf_token %}
+                    <label>Причина отзыва
+                        <textarea name="reason" rows="2"></textarea>
+                    </label>
+                    <button class="button danger" type="submit">Отозвать</button>
+                </form>
+            {% endif %}
+        {% endif %}
+    </section>
+
+    <section class="panel">
+        <h2>ZIP</h2>
+        <dl class="definition-list">
+            <dt>Имя</dt><dd>{{ package.zip_filename|default:"-" }}</dd>
+            <dt>Размер ZIP</dt><dd>{{ package.zip_size|filesizeformat }}</dd>
+            <dt>SHA-256 ZIP</dt><dd class="technical">{{ package.zip_sha256|default:"-" }}</dd>
+            <dt>Исходные файлы</dt><dd>{{ package.source_total_size|filesizeformat }}</dd>
+            <dt>Лимиты</dt><dd>{{ package.source_size_limit_mb }} MB / {{ package.zip_attachment_limit_mb }} MB / {{ package.mime_size_limit_mb }} MB</dd>
+        </dl>
+    </section>
+</div>
+
+<section class="panel">
+    <h2>Файлы комплекта</h2>
+    <div class="table-shell">
+        <table class="compact-table">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Каноническое имя</th>
+                    <th>Исходное имя</th>
+                    <th>Размер</th>
+                    <th>SHA-256</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for file in files %}
+                    <tr>
+                        <td>{{ file.file_index }}</td>
+                        <td>{{ file.canonical_filename }}</td>
+                        <td>{{ file.original_filename }}</td>
+                        <td class="nowrap">{{ file.size|filesizeformat }}</td>
+                        <td class="technical">{{ file.sha256 }}</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

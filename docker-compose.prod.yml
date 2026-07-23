@@ -47,6 +47,7 @@ services:
       - "${UPDMON_WEB_BIND:-127.0.0.1}:${UPDMON_WEB_PORT:-8000}:8000"
     volumes:
       - staticfiles:/app/staticfiles
+      - update_packages:/app/var/update_packages
     depends_on:
       db:
         condition: service_healthy
@@ -79,6 +80,7 @@ services:
       - process_mail_queue
     volumes:
       - mail_outbox:/app/var/mail_outbox
+      - update_packages:/app/var/update_packages:ro
     depends_on:
       db:
         condition: service_healthy
@@ -142,3 +144,4 @@ volumes:
   postgres_data:
   staticfiles:
   mail_outbox:
+  update_packages:

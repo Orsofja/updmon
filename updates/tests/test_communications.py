@@ -1,17 +1,22 @@
 import tempfile
+import hashlib
+import zipfile
 from pathlib import Path
 from datetime import timedelta
+from email import policy
+from email.parser import BytesParser
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
-from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from updates.email_preparation import parse_email_addresses, render_template_text, sanitize_html
-from updates.email_queue import LOCMEM_OUTBOX, MailQueueError, claim_next_queued_email, process_mail_queue_once, queue_confirmed_emails, retry_email
+from updates.email_queue import LOCMEM_OUTBOX, MailQueueError, build_mime_message, claim_next_queued_email, process_mail_queue_once, queue_confirmed_emails, retry_email
 from updates.email_workflow import validate_email_status_transition
 from updates.models import (
     ClientDistribution,
@@ -26,6 +31,7 @@ from updates.models import (
     UpdatePackage,
     UpdatePackageFile,
 )
+from updates.update_packages import PackageValidationError, activate_package, create_attachment_snapshot, create_update_package_from_uploads, is_within_mb_limit, mb_to_bytes, package_date_from_token, revoke_package, sha256_file
 from updates.views import scoped_current_distributions
 
 
@@ -742,3 +748,309 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         processed_again = process_mail_queue_once(worker_id="resumed-worker", limit=1)
         self.assertEqual(processed_again, 0)
         self.assertEqual(email.send_attempts.count(), 1)
+
+
+class UpdatePackageTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_superuser(username="admin", password="password", email="admin@example.com")
+        self.distribution = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Client",
+            curator_code="16",
+            email="client@example.com",
+        )
+        self.channel = EmailChannel.objects.create(
+            name="File",
+            env_prefix="FILE",
+            is_active=True,
+            from_name="Baltikons",
+            from_email="baltikon@baltikon.lv",
+            reply_to_email="baltikon@baltikon.lv",
+        )
+        template = EmailTemplate.objects.create(
+            name="Manual",
+            kind=EmailTemplate.TemplateKind.MANUAL_UPDATE,
+            subject="Manual update {{ package_date }}",
+            html_body="<p>{{ package_title }}</p>",
+            text_body="{{ package_title }}",
+            created_by=self.admin,
+        )
+        self.template_version = template.create_version(created_by=self.admin)
+
+    def upload_set(self, token="0706", contents=None):
+        contents = contents or {
+            "CONS#DD{token}#0000.ANS": b"cons",
+            "RLAW398#DD{token}#0000.ANS": b"part0",
+            "RLAW398#DD{token}#0001.ANS": b"part1",
+            "RLAW398#DD{token}#0002.ANS": b"part2",
+        }
+        return [SimpleUploadedFile(name.format(token=token), content) for name, content in contents.items()]
+
+    def make_package(self, *, token="0706", package_date=None, activate=False, contents=None):
+        package, _created = create_update_package_from_uploads(
+            uploaded_files=self.upload_set(token=token, contents=contents),
+            package_date=package_date or package_date_from_token(token, 2026),
+            actor=self.admin,
+            activate=activate,
+        )
+        return package
+
+    def make_email(self, package=None):
+        return OutgoingEmail.objects.create(
+            distribution=self.distribution,
+            recipient_email="client@example.com",
+            template_version=self.template_version,
+            channel=self.channel,
+            package=package,
+            created_by=self.admin,
+            subject_snapshot="Manual update",
+            html_body_snapshot="<p>Hello</p>",
+            text_body_snapshot="Hello",
+            from_name_snapshot="Baltikons",
+            from_email_snapshot="baltikon@baltikon.lv",
+            reply_to_email_snapshot="baltikon@baltikon.lv",
+        )
+
+    def test_package_date_token_0706_is_july_sixth(self):
+        self.assertEqual(package_date_from_token("0706", 2026), timezone.datetime(2026, 7, 6).date())
+
+    @override_settings(UPDATE_PACKAGE_SOURCE_MAX_SIZE_MB=25, UPDATE_PACKAGE_ZIP_ATTACHMENT_MAX_SIZE_MB=6, EMAIL_MIME_MAX_SIZE_MB=10)
+    def test_valid_package_upload_builds_zip_and_manifest(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            package, created = create_update_package_from_uploads(
+                uploaded_files=self.upload_set(),
+                package_date=timezone.datetime(2026, 7, 6).date(),
+                actor=self.admin,
+                activate=True,
+            )
+            self.assertTrue(created)
+            self.assertEqual(package.status, UpdatePackage.PackageStatus.ACTIVE)
+            self.assertEqual(package.date_token, "0706")
+            self.assertTrue(package.email_usable)
+            self.assertEqual(package.files.count(), 4)
+            self.assertTrue(Path(package.zip_storage_path).exists())
+            self.assertEqual(sha256_file(Path(package.zip_storage_path)), package.zip_sha256)
+            with zipfile.ZipFile(package.zip_storage_path, "r") as archive:
+                self.assertEqual(set(archive.namelist()), {file.canonical_filename for file in package.files.all()})
+
+    def test_package_upload_accepts_lowercase_extension_and_rejects_missing_extra_or_bad_name(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            files = self.upload_set()
+            files[0] = SimpleUploadedFile("CONS#DD0706#0000.ans", b"cons")
+            package, _created = create_update_package_from_uploads(uploaded_files=files, package_date=timezone.datetime(2026, 7, 6).date(), actor=self.admin)
+            self.assertEqual(package.files.count(), 4)
+            with self.assertRaises(PackageValidationError):
+                create_update_package_from_uploads(uploaded_files=files[:3], package_date=timezone.datetime(2026, 7, 6).date(), actor=self.admin)
+            with self.assertRaises(PackageValidationError):
+                create_update_package_from_uploads(uploaded_files=files + [SimpleUploadedFile("extra.ANS", b"x")], package_date=timezone.datetime(2026, 7, 6).date(), actor=self.admin)
+            bad = self.upload_set()
+            bad[0] = SimpleUploadedFile("CONS#0706#0000.ANS", b"cons")
+            with self.assertRaises(PackageValidationError):
+                create_update_package_from_uploads(uploaded_files=bad, package_date=timezone.datetime(2026, 7, 6).date(), actor=self.admin)
+
+    def test_package_upload_rejects_duplicate_names_different_tokens_empty_and_future(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            duplicated = [
+                SimpleUploadedFile("CONS#DD0706#0000.ANS", b"1"),
+                SimpleUploadedFile("CONS#DD0706#0000.ans", b"2"),
+                SimpleUploadedFile("RLAW398#DD0706#0001.ANS", b"3"),
+                SimpleUploadedFile("RLAW398#DD0706#0002.ANS", b"4"),
+            ]
+            with self.assertRaises(PackageValidationError):
+                create_update_package_from_uploads(uploaded_files=duplicated, package_date=timezone.datetime(2026, 7, 6).date(), actor=self.admin)
+            mixed = self.upload_set()
+            mixed[1] = SimpleUploadedFile("RLAW398#DD0707#0000.ANS", b"part0")
+            with self.assertRaises(PackageValidationError):
+                create_update_package_from_uploads(uploaded_files=mixed, package_date=timezone.datetime(2026, 7, 6).date(), actor=self.admin)
+            empty = self.upload_set()
+            empty[0] = SimpleUploadedFile("CONS#DD0706#0000.ANS", b"")
+            with self.assertRaises(PackageValidationError):
+                create_update_package_from_uploads(uploaded_files=empty, package_date=timezone.datetime(2026, 7, 6).date(), actor=self.admin)
+            with self.assertRaises(PackageValidationError):
+                create_update_package_from_uploads(uploaded_files=self.upload_set(), package_date=timezone.localdate() + timedelta(days=1), actor=self.admin)
+
+    def test_february_29_validation_respects_year(self):
+        self.assertEqual(package_date_from_token("0229", 2024), timezone.datetime(2024, 2, 29).date())
+        with self.assertRaises(PackageValidationError):
+            package_date_from_token("0229", 2025)
+
+    def test_package_age_boundaries_82_83_89_90_days(self):
+        package = UpdatePackage.objects.create(
+            title="Boundary",
+            valid_from=timezone.datetime(2026, 1, 1).date(),
+            validation_status=UpdatePackage.ValidationStatus.VALID,
+            email_usable=True,
+            created_by=self.admin,
+        )
+        self.assertEqual(package.sendability(timezone.datetime(2026, 3, 24).date()), "normal")
+        self.assertEqual(package.sendability(timezone.datetime(2026, 3, 25).date()), "admin_confirmation_required")
+        self.assertEqual(package.sendability(timezone.datetime(2026, 3, 31).date()), "admin_confirmation_required")
+        self.assertEqual(package.sendability(timezone.datetime(2026, 4, 1).date()), "blocked")
+
+    def test_december_package_uploaded_in_january_uses_selected_year(self):
+        self.assertEqual(package_date_from_token("1231", 2025), timezone.datetime(2025, 12, 31).date())
+        self.assertEqual(package_date_from_token("0102", 2026), timezone.datetime(2026, 1, 2).date())
+
+    def test_duplicate_package_is_detected_by_canonical_fingerprint(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            first, created = create_update_package_from_uploads(uploaded_files=self.upload_set(), package_date=timezone.datetime(2026, 7, 6).date(), actor=self.admin)
+            second, created_again = create_update_package_from_uploads(uploaded_files=list(reversed(self.upload_set())), package_date=timezone.datetime(2026, 7, 6).date(), actor=self.admin)
+            self.assertTrue(created)
+            self.assertFalse(created_again)
+            self.assertEqual(first.pk, second.pk)
+            self.assertEqual(UpdatePackage.objects.count(), 1)
+
+    def test_same_date_different_content_is_new_version(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            first = self.make_package()
+            second = self.make_package(contents={
+                "CONS#DD{token}#0000.ANS": b"cons-new",
+                "RLAW398#DD{token}#0000.ANS": b"part0",
+                "RLAW398#DD{token}#0001.ANS": b"part1",
+                "RLAW398#DD{token}#0002.ANS": b"part2",
+            })
+            self.assertNotEqual(first.pk, second.pk)
+            self.assertEqual(UpdatePackage.objects.count(), 2)
+
+    def test_only_one_active_package_and_failed_activation_keeps_previous_active(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            first = self.make_package(activate=True)
+            second = self.make_package(token="0707", package_date=timezone.datetime(2026, 7, 7).date())
+            activate_package(second, actor=self.admin)
+            first.refresh_from_db()
+            second.refresh_from_db()
+            self.assertEqual(first.status, UpdatePackage.PackageStatus.STALE)
+            self.assertEqual(second.status, UpdatePackage.PackageStatus.ACTIVE)
+            with override_settings(UPDATE_PACKAGE_ZIP_ATTACHMENT_MAX_SIZE_MB=0):
+                too_large = self.make_package(token="0708", package_date=timezone.datetime(2026, 7, 8).date())
+            with self.assertRaises(PackageValidationError):
+                activate_package(too_large, actor=self.admin)
+            second.refresh_from_db()
+            self.assertEqual(second.status, UpdatePackage.PackageStatus.ACTIVE)
+
+    @override_settings(UPDATE_PACKAGE_ZIP_ATTACHMENT_MAX_SIZE_MB=0)
+    def test_valid_package_can_be_too_large_for_email(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            package = self.make_package()
+            self.assertFalse(package.email_usable)
+            self.assertEqual(package.validation_status, UpdatePackage.ValidationStatus.VALID_TOO_LARGE_FOR_EMAIL)
+
+    @override_settings(UPDATE_PACKAGE_SOURCE_MAX_SIZE_MB=1, UPDATE_PACKAGE_ZIP_ATTACHMENT_MAX_SIZE_MB=6)
+    def test_source_size_exact_limit_passes_and_over_limit_fails(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            contents = {
+                "CONS#DD{token}#0000.ANS": b"a" * (mb_to_bytes(1) - 3),
+                "RLAW398#DD{token}#0000.ANS": b"b",
+                "RLAW398#DD{token}#0001.ANS": b"c",
+                "RLAW398#DD{token}#0002.ANS": b"d",
+            }
+            package = self.make_package(contents=contents)
+            self.assertEqual(package.source_total_size, mb_to_bytes(1))
+
+            over = dict(contents)
+            over["RLAW398#DD{token}#0002.ANS"] = b"dd"
+            with self.assertRaises(PackageValidationError):
+                self.make_package(token="0707", package_date=timezone.datetime(2026, 7, 7).date(), contents=over)
+
+    def test_package_size_limits_are_inclusive(self):
+        self.assertTrue(is_within_mb_limit(mb_to_bytes(25), 25))
+        self.assertFalse(is_within_mb_limit(mb_to_bytes(25) + 1, 25))
+        self.assertTrue(is_within_mb_limit(mb_to_bytes(6), 6))
+        self.assertFalse(is_within_mb_limit(mb_to_bytes(6) + 1, 6))
+        self.assertTrue(is_within_mb_limit(mb_to_bytes(10), 10))
+        self.assertFalse(is_within_mb_limit(mb_to_bytes(10) + 1, 10))
+
+    def test_regular_staff_does_not_get_package_management_permission_implicitly(self):
+        staff = get_user_model().objects.create_user(username="staff2", password="password", is_staff=True)
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            with self.assertRaises(PermissionDenied):
+                create_update_package_from_uploads(uploaded_files=self.upload_set(), package_date=timezone.datetime(2026, 7, 6).date(), actor=staff)
+
+    def test_curator_cannot_download_package_zip_without_permission(self):
+        curator = get_user_model().objects.create_user(username="curator-package", password="password")
+        self.client.force_login(curator)
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            package = self.make_package(activate=True)
+            response = self.client.get(reverse("update_package_download_zip", args=[package.pk]))
+            self.assertEqual(response.status_code, 403)
+
+    def test_package_detail_ui_hides_active_button_and_override_until_required(self):
+        self.client.force_login(self.admin)
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            active = self.make_package(activate=True)
+            response = self.client.get(reverse("update_package_detail", args=[active.pk]))
+            self.assertContains(response, "Текущий активный комплект")
+            self.assertNotContains(response, "Сделать активным")
+
+            normal = self.make_package(token="0707", package_date=timezone.datetime(2026, 7, 7).date())
+            response = self.client.get(reverse("update_package_detail", args=[normal.pk]))
+            self.assertContains(response, "Сделать активным")
+            self.assertNotContains(response, "Причина административного подтверждения")
+
+            borderline = self.make_package(token="0428", package_date=timezone.datetime(2026, 4, 28).date())
+            response = self.client.get(reverse("update_package_detail", args=[borderline.pk]))
+            self.assertContains(response, "Сделать активным")
+            self.assertContains(response, "Причина административного подтверждения")
+
+            expired = self.make_package(token="0419", package_date=timezone.datetime(2026, 4, 19).date())
+            response = self.client.get(reverse("update_package_detail", args=[expired.pk]))
+            self.assertContains(response, "Активация недоступна")
+            self.assertNotContains(response, "Сделать активным")
+
+    @override_settings(UPDATE_PACKAGE_SOURCE_MAX_SIZE_MB=25, UPDATE_PACKAGE_ZIP_ATTACHMENT_MAX_SIZE_MB=6, EMAIL_MIME_MAX_SIZE_MB=10)
+    def test_attachment_snapshot_is_immutable_and_mime_contains_zip(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            package = self.make_package(activate=True)
+            email = self.make_email(package=package)
+            email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin)
+            attachment = create_attachment_snapshot(email, actor=self.admin)
+            email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin)
+            attachment.filename = "changed.zip"
+            with self.assertRaises(ValidationError):
+                attachment.save()
+            email = OutgoingEmail.objects.get(pk=email.pk)
+            mime_bytes = build_mime_message(email)
+            message = BytesParser(policy=policy.default).parsebytes(mime_bytes)
+            attachments = list(message.iter_attachments())
+            self.assertEqual(len(attachments), 1)
+            self.assertEqual(attachments[0].get_content_type(), "application/zip")
+            self.assertEqual(attachments[0].get_filename(), package.zip_filename)
+            self.assertEqual(hashlib.sha256(attachments[0].get_payload(decode=True)).hexdigest(), package.zip_sha256)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_revoked_or_expired_package_is_blocked_before_queue(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            package = self.make_package(activate=True)
+            email = self.make_email(package=package)
+            email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin)
+            create_attachment_snapshot(email, actor=self.admin)
+            email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin)
+            revoke_package(package, actor=self.admin, reason="test revoke")
+            with self.assertRaises(MailQueueError):
+                queue_confirmed_emails([email.pk], actor=self.admin)
+
+            package.status = UpdatePackage.PackageStatus.ACTIVE
+            package.revoke_reason = ""
+            package.save()
+            package.status = UpdatePackage.PackageStatus.EXPIRED
+            package.save()
+            with self.assertRaises(MailQueueError):
+                queue_confirmed_emails([email.pk], actor=self.admin)
+
+            package.status = UpdatePackage.PackageStatus.ACTIVE
+            package.valid_from = timezone.localdate() - timedelta(days=90)
+            package.save()
+            with self.assertRaises(MailQueueError):
+                queue_confirmed_emails([email.pk], actor=self.admin)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_changed_zip_sha256_is_blocked_before_queue(self):
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            package = self.make_package(activate=True)
+            email = self.make_email(package=package)
+            email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin)
+            create_attachment_snapshot(email, actor=self.admin)
+            email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin)
+            Path(package.zip_storage_path).write_bytes(b"changed")
+            with self.assertRaises(MailQueueError):
+                queue_confirmed_emails([email.pk], actor=self.admin)

@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+
+{% block title %}Загрузка комплекта{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>Загрузка комплекта пополнения</h1>
+        <p>Загрузите ровно четыре файла .ANS с одинаковой датой в имени. Реальная отправка не выполняется.</p>
+    </div>
+    <a class="button secondary" href="{% url 'update_package_list' %}">К комплектам</a>
+</div>
+
+<form method="post" enctype="multipart/form-data" class="panel">
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+        <div class="message error">{{ form.non_field_errors }}</div>
+    {% endif %}
+
+    <div class="grid">
+        <div>
+            <label>{{ form.files.label }} {{ form.files }}</label>
+            {{ form.files.errors }}
+            <p class="muted">Ожидаются CONS#DD{MMDD}#0000.ANS и RLAW398#DD{MMDD}#0000/0001/0002.ANS. DD — постоянные буквы в имени; {MMDD} — месяц и день. Например, DD0706 означает 6 июля.</p>
+        </div>
+        <div>
+            <label>{{ form.package_date.label }} {{ form.package_date }}</label>
+            {{ form.package_date.errors }}
+            <p class="muted">Выберите полный год и дату комплекта. Месяц и день должны совпасть с токеном в именах файлов.</p>
+
+            <label class="check-row">{{ form.activate }} {{ form.activate.label }}</label>
+            {{ form.activate.errors }}
+
+            <div class="package-override-field">
+                <label>{{ form.override_reason.label }} {{ form.override_reason }}</label>
+                {{ form.override_reason.errors }}
+                <p class="muted">Нужно только для комплекта возрастом 83-89 дней.</p>
+            </div>
+        </div>
+    </div>
+
+    <div class="form-actions">
+        <button class="button primary" type="submit">Проверить и сохранить</button>
+        <a class="button secondary" href="{% url 'update_package_list' %}">Отмена</a>
+    </div>
+</form>
+<script>
+(() => {
+    const dateInput = document.querySelector('input[name="package_date"]');
+    const overrideField = document.querySelector('.package-override-field');
+    const overrideText = document.querySelector('textarea[name="override_reason"]');
+    function updateOverrideVisibility() {
+        if (!dateInput || !overrideField) return;
+        const value = dateInput.value;
+        let show = false;
+        if (value) {
+            const packageDate = new Date(`${value}T00:00:00`);
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+            const ageDays = Math.floor((today - packageDate) / 86400000);
+            show = ageDays >= 83 && ageDays <= 89;
+        }
+        overrideField.hidden = !show;
+        if (!show && overrideText) overrideText.value = "";
+    }
+    dateInput?.addEventListener("change", updateOverrideVisibility);
+    updateOverrideVisibility();
+})();
+</script>
+{% endblock %}

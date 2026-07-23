@@ -1,10 +1,12 @@
 from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
+from django.core.exceptions import ValidationError as CoreValidationError
 from django.db.models import Q
 
 from .email_preparation import validate_template_variables
-from .models import ClientDistribution, CuratorAccount, EmailChannel, EmailTemplate, OutgoingEmail, StatusThreshold, UpdateDigest
+from .models import ClientDistribution, CuratorAccount, EmailChannel, EmailTemplate, OutgoingEmail, StatusThreshold, UpdateDigest, UpdatePackage
+from .update_packages import package_date_from_token
 from .excel_importer import excel_distribution_numbers
 from .utils import normalize_distribution_no
 
@@ -35,6 +37,21 @@ class ExcelImportForm(forms.Form):
 
 class XmlImportForm(forms.Form):
     files = MultipleFileField(label="XML-файлы")
+
+
+class UpdatePackageUploadForm(forms.Form):
+    files = MultipleFileField(label="Файлы комплекта")
+    package_date = forms.DateField(label="Дата комплекта", input_formats=["%Y-%m-%d"], widget=forms.DateInput(attrs={"type": "date"}))
+    activate = forms.BooleanField(label="Сделать активным комплектом", required=False)
+    override_reason = forms.CharField(label="Причина административного подтверждения", required=False, widget=forms.Textarea(attrs={"rows": 2}))
+
+    def clean_package_date(self):
+        value = self.cleaned_data["package_date"]
+        try:
+            package_date_from_token(f"{value.month:02d}{value.day:02d}", value.year)
+        except CoreValidationError as exc:
+            raise forms.ValidationError(exc.messages)
+        return value
 
 
 class ArchiveDistributionForm(forms.Form):
@@ -143,6 +160,7 @@ class EmailPreparationForm(forms.Form):
     template = forms.ModelChoiceField(label="Шаблон", queryset=EmailTemplate.objects.none())
     channel = forms.ModelChoiceField(label="Канал", queryset=EmailChannel.objects.none())
     digest = forms.ModelChoiceField(label="Обзор обновления", queryset=UpdateDigest.objects.none(), required=False, empty_label="Без обзора")
+    package = forms.ModelChoiceField(label="Комплект пополнения", queryset=UpdatePackage.objects.none(), required=False, empty_label="Без вложения")
     manual_update_reason = forms.CharField(label="Причина раннего выбора файлового шаблона", required=False, widget=forms.Textarea(attrs={"rows": 2}))
 
     def __init__(self, *args, email_choices=None, user=None, **kwargs):
@@ -158,6 +176,7 @@ class EmailPreparationForm(forms.Form):
         self.fields["template"].queryset = template_queryset.order_by("kind", "name")
         self.fields["channel"].queryset = EmailChannel.objects.filter(is_active=True).order_by("name")
         self.fields["digest"].queryset = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE).order_by("-updated_at")
+        self.fields["package"].queryset = UpdatePackage.objects.filter(status=UpdatePackage.PackageStatus.ACTIVE, email_usable=True).order_by("-valid_from", "-id")
 
     def clean_distributions(self):
         value = self.cleaned_data["distributions"]

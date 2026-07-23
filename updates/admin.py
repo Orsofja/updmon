@@ -108,15 +108,16 @@ class UpdateDigestVersionAdmin(admin.ModelAdmin):
 
 @admin.register(UpdatePackage)
 class UpdatePackageAdmin(admin.ModelAdmin):
-    list_display = ("title", "version_number", "valid_from", "status", "zip_filename", "zip_size")
-    list_filter = ("status", "valid_from")
-    search_fields = ("title", "zip_filename", "zip_sha256")
+    list_display = ("title", "version_number", "valid_from", "status", "validation_status", "email_usable", "zip_filename", "zip_size")
+    list_filter = ("status", "validation_status", "email_usable", "valid_from")
+    search_fields = ("title", "zip_filename", "zip_sha256", "package_fingerprint")
+    readonly_fields = ("package_fingerprint", "zip_sha256", "zip_storage_path", "zip_created_at", "source_total_size")
 
 
 @admin.register(UpdatePackageFile)
 class UpdatePackageFileAdmin(admin.ModelAdmin):
-    list_display = ("package", "file_index", "original_filename", "size", "mime_type")
-    search_fields = ("package__title", "original_filename", "sha256")
+    list_display = ("package", "file_index", "canonical_filename", "original_filename", "size", "mime_type")
+    search_fields = ("package__title", "canonical_filename", "original_filename", "sha256")
 
 
 class OutgoingEmailRecipientInline(admin.StackedInline):

@@ -22,6 +22,7 @@ from .models import (
     OutgoingEmail,
     OutgoingEmailRecipient,
     UpdateDigestVersion,
+    UpdatePackage,
 )
 from .status_engine import get_update_status
 
@@ -170,7 +171,7 @@ def html_to_plain_text(html_value: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def build_template_context(distribution: ClientDistribution, digest_version: UpdateDigestVersion | None = None) -> dict:
+def build_template_context(distribution: ClientDistribution, digest_version: UpdateDigestVersion | None = None, package: UpdatePackage | None = None) -> dict:
     status = get_update_status(distribution)
     curator = CuratorAccount.objects.filter(code=distribution.curator_code).first()
     latest_update_date = status.last_update_at.strftime("%d.%m.%Y") if status.last_update_at else ""
@@ -185,8 +186,8 @@ def build_template_context(distribution: ClientDistribution, digest_version: Upd
         "curator_position": curator.position if curator else "",
         "curator_signature": curator.email_signature if curator else "",
         "latest_update_digest": sanitize_html(digest_version.html_body) if digest_version else "",
-        "package_title": "",
-        "package_date": "",
+        "package_title": package.title if package else "",
+        "package_date": package.valid_from.strftime("%d.%m.%Y") if package else "",
     }
 
 
@@ -208,8 +209,8 @@ def render_template_text(template_text: str, context: dict, *, html: bool) -> st
     return sanitize_html(rendered) if html else html_to_plain_text(rendered)
 
 
-def render_email_snapshot(template_version: EmailTemplateVersion, distribution: ClientDistribution, digest_version: UpdateDigestVersion | None = None) -> dict:
-    context = build_template_context(distribution, digest_version)
+def render_email_snapshot(template_version: EmailTemplateVersion, distribution: ClientDistribution, digest_version: UpdateDigestVersion | None = None, package: UpdatePackage | None = None) -> dict:
+    context = build_template_context(distribution, digest_version, package)
     subject = render_template_text(template_version.subject, context, html=False)
     html_body = render_template_text(template_version.html_body, context, html=True)
     text_body = render_template_text(template_version.text_body or html_body, context, html=False)
@@ -243,12 +244,13 @@ def create_email_draft(
     created_by,
     preparation_batch: EmailPreparationBatch | None = None,
     digest_version: UpdateDigestVersion | None = None,
+    package: UpdatePackage | None = None,
     subject_override: str = "",
     html_override: str = "",
     text_override: str = "",
 ) -> OutgoingEmail:
     ensure_user_can_access_distribution(created_by, distribution)
-    rendered = render_email_snapshot(template_version, distribution, digest_version)
+    rendered = render_email_snapshot(template_version, distribution, digest_version, package)
     curator = CuratorAccount.objects.filter(code=distribution.curator_code).first()
     email = OutgoingEmail.objects.create(
         preparation_batch=preparation_batch,
@@ -256,6 +258,7 @@ def create_email_draft(
         recipient_email=recipient_email,
         template_version=template_version,
         digest_version=digest_version,
+        package=package,
         channel=channel,
         created_by=created_by,
         subject_snapshot=subject_override or rendered["subject"],

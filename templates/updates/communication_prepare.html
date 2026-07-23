@@ -75,8 +75,10 @@
             {{ form.channel.errors }}
             <label>{{ form.digest.label }} {{ form.digest }}</label>
             {{ form.digest.errors }}
+            <label>{{ form.package.label }} {{ form.package }}</label>
+            {{ form.package.errors }}
             <label>{{ form.manual_update_reason.label }} {{ form.manual_update_reason }}</label>
-            <p class="muted">Нужно только если файловый шаблон выбран раньше 90 дней. Вложение появится в следующем блоке.</p>
+            <p class="muted">Нужно только если файловый шаблон выбран раньше 90 дней. Активный комплект можно приложить как ZIP к тестовому письму.</p>
             {{ form.manual_update_reason.errors }}
         </div>
     </div>

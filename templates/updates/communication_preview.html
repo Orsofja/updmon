@@ -64,7 +64,7 @@
                             <dt>Reply-To</dt><dd>{{ email.reply_to_email_snapshot }}</dd>
                             <dt>Шаблон</dt><dd>{{ email.template_version.template.name|default:"-" }} v{{ email.template_version.version_number|default:"-" }}</dd>
                             <dt>Обзор</dt><dd>{% if email.digest_version %}{{ email.digest_version.title }} v{{ email.digest_version.version_number }}{% else %}Без обзора{% endif %}</dd>
-                            <dt>Вложение</dt><dd>{% if email.package %}Будет добавлено в следующем блоке{% else %}Не выбрано{% endif %}</dd>
+                            <dt>Вложение</dt><dd>{% if email.package %}{{ email.package.zip_filename }} · {{ email.package.zip_size|filesizeformat }}{% else %}Не выбрано{% endif %}</dd>
                         </dl>
                     </div>
                     <div>

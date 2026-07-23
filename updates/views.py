@@ -34,11 +34,12 @@ from .email_preparation import (
     snapshot_fingerprint,
 )
 from .email_queue import MailQueueError, queue_confirmed_emails, retry_email, validate_safe_mail_configuration
-from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, XmlImportForm
+from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdatePackageUploadForm, XmlImportForm
 from .importers import import_xml_content
-from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateEvent, UserActionLog, XmlImport
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity, calculate_regularity_from_dates
 from .status_engine import get_update_status, restore_distribution, status_interval_labels, update_status_from_latest_event
+from .update_packages import PackageValidationError, activate_package, active_email_package, create_attachment_snapshot, create_update_package_from_uploads, package_manifest, revoke_package, sha256_file
 
 
 KNOWN_CURATOR_CODES = {"10", "16"}
@@ -763,6 +764,7 @@ def communication_prepare(request):
         initial_template = EmailTemplate.objects.filter(is_active=True).order_by("kind", "name").first()
     initial_channel = EmailChannel.objects.filter(is_active=True).order_by("name").first()
     initial_digest = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE).order_by("-updated_at").first()
+    initial_package = active_email_package()
 
     if request.method == "POST" and request.POST.get("prepare_action") == "create":
         form = EmailPreparationForm(request.POST, email_choices=email_choices, user=request.user)
@@ -792,6 +794,7 @@ def communication_prepare(request):
                         channel=form.cleaned_data["channel"],
                         created_by=request.user,
                         preparation_batch=batch,
+                        package=form.cleaned_data.get("package"),
                     )
                     created_emails.append(email)
                     log_user_action(
@@ -825,6 +828,7 @@ def communication_prepare(request):
             "template": initial_template.pk if initial_template else None,
             "channel": initial_channel.pk if initial_channel else None,
             "digest": initial_digest.pk if initial_digest else None,
+            "package": initial_package.pk if initial_package else None,
         }
         form = EmailPreparationForm(initial=initial, email_choices=email_choices, user=request.user)
 
@@ -841,6 +845,7 @@ def communication_prepare(request):
             "from_name": settings.EMAIL_FROM_NAME,
             "from_email": settings.EMAIL_FROM_ADDRESS,
             "reply_to": settings.EMAIL_REPLY_TO,
+            "active_package": initial_package,
         },
     )
 
@@ -848,7 +853,7 @@ def communication_prepare(request):
 @login_required
 def communication_preview_batch(request, batch_id):
     batch = get_object_or_404(EmailPreparationBatch, pk=batch_id)
-    emails = list(batch.emails.select_related("distribution", "channel", "template_version__template", "digest_version__digest").order_by("distribution__client_title", "recipient_email"))
+    emails = list(batch.emails.select_related("distribution", "channel", "template_version__template", "digest_version__digest", "package").order_by("distribution__client_title", "recipient_email"))
     for email in emails:
         if email.status == OutgoingEmail.Status.DRAFT:
             email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=request.user)
@@ -859,7 +864,7 @@ def communication_preview_batch(request, batch_id):
                 distribution=email.distribution,
                 metadata={"email_id": email.pk, "batch_id": batch.pk},
             )
-    emails = list(batch.emails.select_related("distribution", "channel", "template_version__template", "digest_version__digest").order_by("distribution__client_title", "recipient_email"))
+    emails = list(batch.emails.select_related("distribution", "channel", "template_version__template", "digest_version__digest", "package").order_by("distribution__client_title", "recipient_email"))
     return render(
         request,
         "updates/communication_preview.html",
@@ -933,6 +938,11 @@ def communication_confirm_batch(request, batch_id):
             messages.error(request, "Предпросмотр устарел. Проверьте письма заново.")
             return redirect("communication_preview_batch", batch_id=batch.pk)
     for email in emails:
+        try:
+            create_attachment_snapshot(email, actor=request.user)
+        except (PackageValidationError, ValidationError) as exc:
+            messages.error(request, str(exc))
+            return redirect("communication_preview_batch", batch_id=batch.pk)
         email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=request.user)
         confirmed += 1
         log_user_action(
@@ -996,6 +1006,7 @@ def communication_email_queryset_for_user(user):
         "created_by",
         "channel",
         "template_version__template",
+        "package",
     ).prefetch_related("send_attempts")
     if user.is_staff or user.is_superuser:
         return queryset
@@ -1077,6 +1088,138 @@ def communication_download_attempt(request, attempt_id):
     if not file_path.exists():
         raise Http404("File artifact not found.")
     return FileResponse(open(file_path, "rb"), as_attachment=True, filename=file_path.name, content_type="message/rfc822")
+
+
+def user_can_manage_packages(user) -> bool:
+    return user.is_superuser or user.has_perm("updates.manage_update_packages")
+
+
+def user_can_download_packages(user) -> bool:
+    return user.is_superuser or user.has_perm("updates.download_update_package")
+
+
+@login_required
+def update_package_list(request):
+    packages = UpdatePackage.objects.prefetch_related("files").order_by("-valid_from", "-id")
+    paginator = Paginator(packages, 30)
+    page = paginator.get_page(request.GET.get("page"))
+    return render(
+        request,
+        "updates/update_package_list.html",
+        {
+            "page": page,
+            "can_manage_packages": user_can_manage_packages(request.user),
+            "can_download_packages": user_can_download_packages(request.user),
+        },
+    )
+
+
+@login_required
+def update_package_upload(request):
+    if not user_can_manage_packages(request.user):
+        raise PermissionDenied("Нет права на управление комплектами пополнения.")
+    form = UpdatePackageUploadForm(request.POST or None, request.FILES or None)
+    if request.method == "POST":
+        if form.is_valid():
+            try:
+                package, created = create_update_package_from_uploads(
+                    uploaded_files=form.cleaned_data["files"],
+                    package_date=form.cleaned_data["package_date"],
+                    actor=request.user,
+                    activate=form.cleaned_data.get("activate", False),
+                    override_reason=form.cleaned_data.get("override_reason", ""),
+                )
+            except (PackageValidationError, ValidationError, PermissionDenied) as exc:
+                log_user_action(
+                    actor=request.user,
+                    action_type=UserActionLog.ActionType.PACKAGE_UPLOAD_FAILED,
+                    title="Загрузка комплекта пополнения отклонена",
+                    description=str(exc),
+                )
+                messages.error(request, str(exc))
+            else:
+                if created:
+                    messages.success(request, "Комплект загружен, проверен и сохранен.")
+                else:
+                    messages.info(request, "Такой комплект уже был загружен ранее. Новая версия не создана.")
+                return redirect("update_package_detail", pk=package.pk)
+        else:
+            log_user_action(
+                actor=request.user,
+                action_type=UserActionLog.ActionType.PACKAGE_UPLOAD_FAILED,
+                title="Загрузка комплекта пополнения отклонена",
+                metadata={"error_fields": list(form.errors.keys())},
+            )
+    return render(request, "updates/update_package_upload.html", {"form": form})
+
+
+@login_required
+def update_package_detail(request, pk):
+    package = get_object_or_404(UpdatePackage.objects.prefetch_related("files"), pk=pk)
+    return render(
+        request,
+        "updates/update_package_detail.html",
+        {
+            "package": package,
+            "files": package.files.order_by("file_index"),
+            "manifest": package_manifest(package),
+            "package_sendability": package.sendability(),
+            "can_manage_packages": user_can_manage_packages(request.user),
+            "can_download_packages": user_can_download_packages(request.user),
+        },
+    )
+
+
+@login_required
+@require_POST
+def update_package_activate(request, pk):
+    if not user_can_manage_packages(request.user):
+        raise PermissionDenied("Нет права на активацию комплектов.")
+    package = get_object_or_404(UpdatePackage, pk=pk)
+    try:
+        activate_package(package, actor=request.user, override_reason=request.POST.get("override_reason", ""))
+    except (PackageValidationError, ValidationError, PermissionDenied) as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "Комплект активирован.")
+    return redirect("update_package_detail", pk=package.pk)
+
+
+@login_required
+@require_POST
+def update_package_revoke(request, pk):
+    if not user_can_manage_packages(request.user):
+        raise PermissionDenied("Нет права на отзыв комплектов.")
+    package = get_object_or_404(UpdatePackage, pk=pk)
+    reason = request.POST.get("reason", "").strip()
+    if not reason:
+        messages.error(request, "Укажите причину отзыва комплекта.")
+    else:
+        revoke_package(package, actor=request.user, reason=reason)
+        messages.success(request, "Комплект отозван.")
+    return redirect("update_package_detail", pk=package.pk)
+
+
+@login_required
+def update_package_download_zip(request, pk):
+    if not user_can_download_packages(request.user):
+        raise PermissionDenied("Нет права на скачивание ZIP комплекта.")
+    package = get_object_or_404(UpdatePackage, pk=pk)
+    from pathlib import Path
+
+    root = Path(settings.UPDATE_PACKAGE_STORAGE_DIR).resolve()
+    zip_path = Path(package.zip_storage_path).resolve()
+    if root not in zip_path.parents or not zip_path.exists() or zip_path.suffix.lower() != ".zip":
+        raise Http404("ZIP не найден.")
+    if sha256_file(zip_path) != package.zip_sha256:
+        raise PermissionDenied("ZIP не совпадает с контрольной суммой.")
+    log_user_action(
+        actor=request.user,
+        action_type=UserActionLog.ActionType.PACKAGE_CHANGED,
+        title="ZIP комплекта скачан",
+        metadata={"package_id": package.pk, "zip_sha256": package.zip_sha256},
+    )
+    return FileResponse(open(zip_path, "rb"), as_attachment=True, filename=package.zip_filename, content_type="application/zip")
 
 
 @login_required

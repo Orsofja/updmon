@@ -245,6 +245,10 @@ class UserActionLog(TimeStampedModel):
         TEMPLATE_CHANGED = "template_changed", "Изменен шаблон письма"
         CHANNEL_CHANGED = "channel_changed", "Изменен канал отправки"
         PACKAGE_CHANGED = "package_changed", "Изменен комплект пополнения"
+        PACKAGE_UPLOAD_FAILED = "package_upload_failed", "Ошибка загрузки комплекта"
+        PACKAGE_ACTIVATED = "package_activated", "Комплект активирован"
+        PACKAGE_REVOKED = "package_revoked", "Комплект отозван"
+        PACKAGE_ATTACHED = "package_attached", "Комплект привязан к письму"
         DIGEST_CHANGED = "digest_changed", "Изменен обзор обновления"
 
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="action_logs", on_delete=models.SET_NULL)
@@ -433,22 +437,58 @@ class UpdatePackage(TimeStampedModel):
     class PackageStatus(models.TextChoices):
         DRAFT = "draft", "Черновик"
         ACTIVE = "active", "Активен"
-        ARCHIVED = "archived", "Архив"
+        STALE = "stale", "Заменен"
+        EXPIRED = "expired", "Просрочен"
+        REVOKED = "revoked", "Отозван"
+
+    class ValidationStatus(models.TextChoices):
+        VALID = "valid", "Комплект корректен"
+        VALID_TOO_LARGE_FOR_EMAIL = "valid_too_large_for_email", "Корректен, но слишком велик для e-mail"
+        INVALID = "invalid", "Комплект некорректен"
 
     title = models.CharField("название", max_length=255)
     version_number = models.PositiveIntegerField("версия", default=1)
     valid_from = models.DateField("дата комплекта")
     status = models.CharField("статус", max_length=16, choices=PackageStatus.choices, default=PackageStatus.DRAFT)
+    validation_status = models.CharField("результат проверки", max_length=32, choices=ValidationStatus.choices, default=ValidationStatus.INVALID)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+    activated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+    activated_at = models.DateTimeField("активирован", null=True, blank=True)
+    revoked_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+    revoked_at = models.DateTimeField("отозван", null=True, blank=True)
+    revoke_reason = models.TextField("причина отзыва", blank=True)
+    date_token = models.CharField("MMDD", max_length=4, db_index=True, blank=True)
+    package_fingerprint = models.CharField("fingerprint комплекта", max_length=64, unique=True, null=True, blank=True)
+    source_total_size = models.PositiveBigIntegerField("размер исходных файлов", default=0)
+    source_size_limit_mb = models.PositiveIntegerField("лимит исходных файлов MB", default=25)
+    zip_attachment_limit_mb = models.PositiveIntegerField("лимит ZIP для e-mail MB", default=6)
+    mime_size_limit_mb = models.PositiveIntegerField("лимит MIME MB", default=10)
     zip_filename = models.CharField("имя ZIP", max_length=255, blank=True)
+    zip_storage_path = models.CharField("путь ZIP", max_length=512, blank=True)
     zip_size = models.PositiveBigIntegerField("размер ZIP", null=True, blank=True)
     zip_sha256 = models.CharField("SHA-256 ZIP", max_length=64, blank=True)
+    zip_created_at = models.DateTimeField("ZIP сформирован", null=True, blank=True)
+    email_usable = models.BooleanField("можно использовать в e-mail", default=False)
+    validation_messages = models.JSONField("сообщения проверки", default=list, blank=True)
+    admin_override_reason = models.TextField("причина override", blank=True)
 
     class Meta:
         verbose_name = "комплект пополнения"
         verbose_name_plural = "комплекты пополнения"
+        indexes = [
+            models.Index(fields=["status", "valid_from"], name="upd_pkg_status_date_idx"),
+            models.Index(fields=["validation_status"], name="upd_pkg_validation_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["status"],
+                condition=models.Q(status="active"),
+                name="uniq_active_update_package",
+            ),
+        ]
         permissions = [
             ("manage_update_packages", "Can manage update packages"),
+            ("download_update_package", "Can download update package files"),
         ]
 
     def __str__(self) -> str:
@@ -469,10 +509,15 @@ class UpdatePackage(TimeStampedModel):
             return "admin_confirmation_required"
         return "normal"
 
+    @property
+    def age_bucket(self) -> str:
+        return self.sendability()
+
 
 class UpdatePackageFile(TimeStampedModel):
     package = models.ForeignKey(UpdatePackage, related_name="files", on_delete=models.CASCADE)
     file_index = models.PositiveSmallIntegerField("номер файла")
+    canonical_filename = models.CharField("каноническое имя", max_length=255, blank=True)
     original_filename = models.CharField("имя файла", max_length=255)
     storage_path = models.CharField("приватный путь", max_length=512, blank=True)
     size = models.PositiveBigIntegerField("размер", default=0)
@@ -757,6 +802,19 @@ class EmailDeliveryEvent(TimeStampedModel):
 
 
 class OutgoingEmailAttachment(TimeStampedModel):
+    SNAPSHOT_FIELDS = {
+        "package_id",
+        "filename",
+        "size",
+        "sha256",
+        "mime_type",
+        "package_version",
+        "package_valid_from",
+        "package_fingerprint",
+        "zip_storage_path",
+        "file_manifest",
+    }
+
     email = models.OneToOneField(OutgoingEmail, related_name="attachment_snapshot", on_delete=models.CASCADE)
     package = models.ForeignKey(UpdatePackage, related_name="email_attachments", on_delete=models.PROTECT)
     filename = models.CharField("имя ZIP", max_length=255)
@@ -766,10 +824,30 @@ class OutgoingEmailAttachment(TimeStampedModel):
     generated_at = models.DateTimeField("сформирован", default=timezone.now)
     package_version = models.PositiveIntegerField("версия комплекта")
     package_valid_from = models.DateField("дата комплекта")
+    package_fingerprint = models.CharField("fingerprint комплекта", max_length=64, blank=True)
+    zip_storage_path = models.CharField("путь ZIP", max_length=512, blank=True)
+    file_manifest = models.JSONField("файлы", default=list, blank=True)
 
     class Meta:
         verbose_name = "снимок вложения"
         verbose_name_plural = "снимки вложений"
+
+    def clean(self) -> None:
+        super().clean()
+        if self.pk:
+            old = type(self).objects.select_related("email").get(pk=self.pk)
+            if old.email.status in OutgoingEmail.LOCKED_STATUSES:
+                changed = [
+                    field
+                    for field in self.SNAPSHOT_FIELDS
+                    if getattr(old, field) != getattr(self, field)
+                ]
+                if changed:
+                    raise ValidationError("Снимок вложения подтвержденного письма неизменяем.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
 
 
 class XmlImport(TimeStampedModel):

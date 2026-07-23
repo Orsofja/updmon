@@ -21,7 +21,12 @@ staticfiles/
 *.log
 mail_outbox/
 var/mail_outbox/
+var/update_packages/
+update_packages/
 *.eml
+*.ANS
+*.ans
+*.zip
 
 # Databases and backups
 backups/

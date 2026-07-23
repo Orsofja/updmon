@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block title %}Комплекты пополнения{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>Комплекты пополнения</h1>
+        <p>Проверенные ZIP-комплекты для тестовых писем с ручным пополнением.</p>
+    </div>
+    {% if can_manage_packages %}
+        <a class="button primary" href="{% url 'update_package_upload' %}">Загрузить комплект</a>
+    {% endif %}
+</div>
+
+<div class="panel">
+    {% if page.object_list %}
+        <div class="table-shell">
+            <table class="compact-table">
+                <thead>
+                    <tr>
+                        <th>Комплект</th>
+                        <th>Дата</th>
+                        <th>Статус</th>
+                        <th>Проверка</th>
+                        <th>ZIP</th>
+                        <th>Файлов</th>
+                        <th>Действие</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for package in page.object_list %}
+                        <tr>
+                            <td><a href="{% url 'update_package_detail' package.pk %}">{{ package.title }}</a></td>
+                            <td class="nowrap">{{ package.valid_from|date:"d.m.Y" }}</td>
+                            <td>{{ package.get_status_display }}</td>
+                            <td>{{ package.get_validation_status_display }}</td>
+                            <td class="nowrap">{{ package.zip_size|filesizeformat }}</td>
+                            <td>{{ package.files.count }}</td>
+                            <td><a class="button secondary compact" href="{% url 'update_package_detail' package.pk %}">Открыть</a></td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <div class="empty-state compact">
+            <h2>Комплекты пока не загружены</h2>
+            <p>После загрузки корректных четырех .ANS файлов здесь появится ZIP-снимок.</p>
+        </div>
+    {% endif %}
+</div>
+{% endblock %}
