@@ -1,14 +1,17 @@
+import tempfile
+from pathlib import Path
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from updates.email_preparation import parse_email_addresses, render_template_text, sanitize_html
+from updates.email_queue import LOCMEM_OUTBOX, MailQueueError, claim_next_queued_email, process_mail_queue_once, queue_confirmed_emails, retry_email
 from updates.email_workflow import validate_email_status_transition
 from updates.models import (
     ClientDistribution,
@@ -484,3 +487,258 @@ class CommunicationPreparationTests(TestCase):
             created_by=self.curator_user,
             preparation_batch=batch,
         )
+
+
+class CommunicationQueueTests(CommunicationPreparationTests):
+    def setUp(self):
+        super().setUp()
+        LOCMEM_OUTBOX.clear()
+
+    def make_confirmed(self):
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        email = self.make_draft(batch=batch)
+        email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.curator_user)
+        email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.curator_user)
+        return email
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_confirmed_email_can_be_queued_once(self):
+        email = self.make_confirmed()
+
+        queued = queue_confirmed_emails([email.pk, email.pk], actor=self.curator_user)
+
+        email.refresh_from_db()
+        self.assertEqual(queued, 1)
+        self.assertEqual(email.status, OutgoingEmail.Status.QUEUED)
+        self.assertIsNotNone(email.queued_at)
+
+        second = queue_confirmed_emails([email.pk], actor=self.curator_user)
+        self.assertEqual(second, 0)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_draft_and_previewed_cannot_be_queued(self):
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        draft = self.make_draft(batch=batch)
+
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([draft.pk], actor=self.curator_user)
+
+        draft.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.curator_user)
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([draft.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_changed_confirmed_fingerprint_blocks_queue(self):
+        email = self.make_confirmed()
+        OutgoingEmail.objects.filter(pk=email.pk).update(subject_snapshot="Changed behind the form")
+        email.refresh_from_db()
+
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_once_worker_submits_locmem_mime_without_network(self):
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+        processed = process_mail_queue_once(worker_id="test-worker", limit=1)
+
+        email.refresh_from_db()
+        attempt = email.send_attempts.get()
+        self.assertEqual(processed, 1)
+        self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
+        self.assertEqual(attempt.backend, "locmem")
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.SUBMITTED)
+        self.assertEqual(len(LOCMEM_OUTBOX), 1)
+        mime = LOCMEM_OUTBOX[0].decode("utf-8", errors="ignore")
+        self.assertIn("Content-Type: multipart/alternative", mime)
+        self.assertIn("Subject: Update for Own Client", mime)
+        self.assertIn("From: Baltikons <baltikon@baltikon.lv>", mime)
+        self.assertIn("To: client@example.com", mime)
+        self.assertNotIn("\nCc:", mime)
+        self.assertNotIn("\nBcc:", mime)
+        self.assertNotIn("javascript:", mime)
+
+        processed_again = process_mail_queue_once(worker_id="test-worker", limit=1)
+        self.assertEqual(processed_again, 0)
+        self.assertEqual(email.send_attempts.count(), 1)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=False)
+    def test_file_backend_writes_unique_eml_and_sha256(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with override_settings(MAIL_FILE_OUTBOX_DIR=temp_dir):
+                email = self.make_confirmed()
+                queue_confirmed_emails([email.pk], actor=self.curator_user)
+                process_mail_queue_once(worker_id="file-worker", limit=1)
+
+                email.refresh_from_db()
+                attempt = email.send_attempts.get()
+                artifact = Path(attempt.artifact_path)
+                self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
+                self.assertTrue(artifact.exists())
+                self.assertEqual(artifact.suffix, ".eml")
+                self.assertEqual(len(attempt.mime_sha256), 64)
+                self.assertIn("multipart/alternative", artifact.read_text(encoding="utf-8", errors="ignore"))
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="smtp", MAIL_EMERGENCY_STOP=False)
+    def test_smtp_backend_is_blocked_in_block_c(self):
+        email = self.make_confirmed()
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="unknown", MAIL_EMERGENCY_STOP=False)
+    def test_unknown_backend_is_blocked_in_block_c(self):
+        email = self.make_confirmed()
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=True)
+    def test_emergency_stop_blocks_queue(self):
+        email = self.make_confirmed()
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_disabled_mode_blocks_queue(self):
+        email = self.make_confirmed()
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False, MAIL_MAX_PER_CONFIRMATION_BATCH=1)
+    def test_batch_limit_is_enforced_server_side(self):
+        first = self.make_confirmed()
+        second = self.make_confirmed()
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([first.pk, second.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False, MAIL_MAX_PER_HOUR=1)
+    def test_hourly_limit_is_enforced_server_side(self):
+        existing = self.make_confirmed()
+        OutgoingEmail.objects.filter(pk=existing.pk).update(queued_at=timezone.now())
+        email = self.make_confirmed()
+
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False, MAIL_MAX_PER_DAY=1)
+    def test_daily_limit_is_enforced_server_side(self):
+        existing = self.make_confirmed()
+        OutgoingEmail.objects.filter(pk=existing.pk).update(queued_at=timezone.now())
+        email = self.make_confirmed()
+
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_curator_cannot_queue_foreign_portfolio_email(self):
+        batch = EmailPreparationBatch.objects.create(created_by=self.admin_user)
+        from updates.email_preparation import create_email_draft
+
+        email = create_email_draft(
+            distribution=self.other,
+            recipient_email="other@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.admin_user,
+            preparation_batch=batch,
+        )
+        email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin_user)
+        email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin_user)
+
+        with self.assertRaises(Exception):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=False)
+    def test_public_file_outbox_path_is_rejected(self):
+        email = self.make_confirmed()
+        public_path = str(Path(__file__).resolve().parents[2] / "media")
+        with override_settings(MAIL_FILE_OUTBOX_DIR=public_path):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+            process_mail_queue_once(worker_id="file-worker", limit=1)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.PERMANENT_FAILED)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_submitted_email_cannot_be_retried(self):
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+        process_mail_queue_once(worker_id="test-worker", limit=1)
+        email.refresh_from_db()
+        with self.assertRaises(MailQueueError):
+            retry_email(email, actor=self.curator_user)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=False, MAIL_MAX_ATTEMPTS=1)
+    def test_retry_limit_moves_temporary_error_to_permanent_failed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bad_path = Path(temp_dir) / "not-a-directory"
+            bad_path.write_text("occupied", encoding="utf-8")
+            email = self.make_confirmed()
+            with override_settings(MAIL_FILE_OUTBOX_DIR=str(bad_path)):
+                queue_confirmed_emails([email.pk], actor=self.curator_user)
+                process_mail_queue_once(worker_id="file-worker", limit=1)
+
+        email.refresh_from_db()
+        attempt = email.send_attempts.get()
+        self.assertEqual(email.status, OutgoingEmail.Status.PERMANENT_FAILED)
+        self.assertFalse(attempt.can_retry)
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=False, MAIL_RETRY_DELAY_SECONDS=0)
+    def test_temporary_file_error_can_be_retried_until_limit(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bad_path = Path(temp_dir) / "not-a-directory"
+            bad_path.write_text("occupied", encoding="utf-8")
+            good_dir = Path(temp_dir) / "outbox"
+            email = self.make_confirmed()
+            with override_settings(MAIL_FILE_OUTBOX_DIR=str(bad_path)):
+                queue_confirmed_emails([email.pk], actor=self.curator_user)
+                process_mail_queue_once(worker_id="file-worker", limit=1)
+            email.refresh_from_db()
+            self.assertEqual(email.status, OutgoingEmail.Status.TEMPORARY_FAILED)
+            self.assertTrue(email.send_attempts.get().can_retry)
+
+            with override_settings(MAIL_FILE_OUTBOX_DIR=str(good_dir)):
+                retry_email(email, actor=self.curator_user)
+                process_mail_queue_once(worker_id="file-worker", limit=1)
+            email.refresh_from_db()
+            self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
+            self.assertEqual(email.send_attempts.count(), 2)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_two_workers_do_not_claim_same_email(self):
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+        first = claim_next_queued_email(worker_id="worker-a")
+        second = claim_next_queued_email(worker_id="worker-b")
+
+        self.assertEqual(first.pk, email.pk)
+        self.assertIsNone(second)
+        process_email_count = process_mail_queue_once(worker_id="worker-b", limit=1)
+        self.assertEqual(process_email_count, 0)
+        first.refresh_from_db()
+        self.assertEqual(first.status, OutgoingEmail.Status.SENDING)
+        self.assertEqual(first.send_attempts.count(), 0)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_emergency_stop_does_not_take_existing_queue_or_create_duplicate_after_resume(self):
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+        with override_settings(MAIL_EMERGENCY_STOP=True):
+            with self.assertRaises(MailQueueError):
+                process_mail_queue_once(worker_id="stopped-worker", limit=1)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.QUEUED)
+        self.assertEqual(email.send_attempts.count(), 0)
+
+        processed = process_mail_queue_once(worker_id="resumed-worker", limit=1)
+        email.refresh_from_db()
+        self.assertEqual(processed, 1)
+        self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
+        self.assertEqual(email.send_attempts.count(), 1)
+
+        processed_again = process_mail_queue_once(worker_id="resumed-worker", limit=1)
+        self.assertEqual(processed_again, 0)
+        self.assertEqual(email.send_attempts.count(), 1)

@@ -11,9 +11,9 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.conf import settings
 from django.core.paginator import Paginator
-from django.core.exceptions import TooManyFilesSent
+from django.core.exceptions import PermissionDenied, TooManyFilesSent, ValidationError
 from django.db.models import Count
-from django.http import HttpResponse, HttpResponseBadRequest
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -33,9 +33,10 @@ from .email_preparation import (
     sanitize_html,
     snapshot_fingerprint,
 )
+from .email_queue import MailQueueError, queue_confirmed_emails, retry_email, validate_safe_mail_configuration
 from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, XmlImportForm
 from .importers import import_xml_content
-from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateEvent, UserActionLog, XmlImport
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateEvent, UserActionLog, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity, calculate_regularity_from_dates
 from .status_engine import get_update_status, restore_distribution, status_interval_labels, update_status_from_latest_event
 
@@ -866,6 +867,9 @@ def communication_preview_batch(request, batch_id):
             "batch": batch,
             "emails": [{"email": email, "fingerprint": snapshot_fingerprint(email)} for email in emails],
             "total_emails": len(emails),
+            "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
+            "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
+            "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,
         },
     )
 
@@ -959,6 +963,120 @@ def communication_cancel_email(request, pk):
     )
     messages.success(request, "Письмо исключено из подготовки.")
     return redirect("communication_preview_batch", batch_id=email.preparation_batch_id)
+
+
+@login_required
+@require_POST
+def communication_queue_batch(request, batch_id):
+    batch = get_object_or_404(EmailPreparationBatch, pk=batch_id)
+    selected_ids = [int(value) for value in request.POST.getlist("email_ids") if str(value).isdigit()]
+    if not selected_ids:
+        selected_ids = list(batch.emails.filter(status=OutgoingEmail.Status.CONFIRMED).values_list("id", flat=True))
+    else:
+        selected_ids = list(batch.emails.filter(pk__in=selected_ids).values_list("id", flat=True))
+    try:
+        queued = queue_confirmed_emails(selected_ids, actor=request.user)
+    except (MailQueueError, ValidationError, PermissionDenied) as exc:
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.EMAIL_FAILED,
+            title="Постановка письма в тестовую очередь заблокирована",
+            description=str(exc),
+            metadata={"batch_id": batch.pk, "email_ids": selected_ids},
+        )
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, f"Поставлено в тестовую очередь: {queued}. Это не реальная отправка клиенту.")
+    return redirect("communication_preview_batch", batch_id=batch.pk)
+
+
+def communication_email_queryset_for_user(user):
+    queryset = OutgoingEmail.objects.select_related(
+        "distribution",
+        "created_by",
+        "channel",
+        "template_version__template",
+    ).prefetch_related("send_attempts")
+    if user.is_staff or user.is_superuser:
+        return queryset
+    curator = CuratorAccount.objects.filter(user=user).first()
+    if curator is None:
+        return queryset.none()
+    return queryset.filter(distribution__curator_code=curator.code)
+
+
+@login_required
+def communication_email_list(request):
+    status = request.GET.get("status", "")
+    queryset = communication_email_queryset_for_user(request.user)
+    status_counts = dict(queryset.values_list("status").annotate(total=Count("id")))
+    if status:
+        queryset = queryset.filter(status=status)
+    paginator = Paginator(queryset.order_by("-updated_at", "-id"), 50)
+    page = paginator.get_page(request.GET.get("page"))
+    status_choices = []
+    for value, label in OutgoingEmail.Status.choices:
+        if value == OutgoingEmail.Status.SUBMITTED:
+            label = OutgoingEmail.submitted_label_for_backend(settings.EMAIL_BACKEND_MODE)
+        status_choices.append((value, label))
+    return render(
+        request,
+        "updates/communication_email_list.html",
+        {
+            "page": page,
+            "status": status,
+            "status_counts": status_counts,
+            "status_choices": status_choices,
+            "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
+            "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
+            "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,
+        },
+    )
+
+
+@login_required
+@require_POST
+def communication_retry_email(request, pk):
+    email = get_object_or_404(communication_email_queryset_for_user(request.user), pk=pk)
+    if not (request.user.is_staff or request.user.is_superuser or request.user.has_perm("updates.retry_test_email")):
+        raise PermissionDenied("Нет права на повтор письма.")
+    try:
+        retry_email(email, actor=request.user)
+    except (MailQueueError, ValidationError, PermissionDenied) as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "Письмо возвращено в тестовую очередь.")
+    return redirect("communication_email_list")
+
+
+@login_required
+def communication_download_attempt(request, attempt_id):
+    if settings.EMAIL_BACKEND_MODE != "file":
+        raise Http404("File backend is disabled.")
+    if not (request.user.is_superuser or request.user.has_perm("updates.download_test_email_file")):
+        raise PermissionDenied("Нет права на скачивание тестового .eml.")
+    attempt = get_object_or_404(
+        EmailSendAttempt.objects.select_related("email", "email__distribution"),
+        pk=attempt_id,
+        backend="file",
+    )
+    if not (request.user.is_staff or request.user.is_superuser):
+        curator = CuratorAccount.objects.filter(user=request.user).first()
+        if curator is None or attempt.email.distribution.curator_code != curator.code:
+            raise PermissionDenied("Нет доступа к письму чужого портфеля.")
+    root = settings.MAIL_FILE_OUTBOX_DIR
+    artifact_path = attempt.artifact_path
+    if not root or not artifact_path:
+        raise Http404("File artifact not found.")
+    from pathlib import Path
+
+    root_path = Path(root).resolve()
+    file_path = Path(artifact_path).resolve()
+    if root_path not in file_path.parents or file_path.suffix.lower() != ".eml":
+        raise PermissionDenied("Недопустимый путь file artifact.")
+    if not file_path.exists():
+        raise Http404("File artifact not found.")
+    return FileResponse(open(file_path, "rb"), as_attachment=True, filename=file_path.name, content_type="message/rfc822")
 
 
 @login_required

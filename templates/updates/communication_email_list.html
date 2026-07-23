@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% load sort_links %}
+
+{% block title %}Журнал писем{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>Журнал писем</h1>
+        <p>Тестовая очередь и file-backend. Сохранение `.eml` не означает реальную отправку клиенту.</p>
+    </div>
+    <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
+</div>
+
+{% if mail_emergency_stop %}
+    <div class="alert error">Аварийная остановка почты включена. Новые письма не ставятся в очередь, worker не берёт задания.</div>
+{% elif not mail_sending_enabled %}
+    <div class="alert warning">Тестовая очередь выключена настройкой EMAIL_SENDING_ENABLED=false.</div>
+{% endif %}
+
+<div class="filter-chips">
+    <a class="chip {% if not status %}active{% endif %}" href="{% url 'communication_email_list' %}">Все</a>
+    {% for value,label in status_choices %}
+        <a class="chip {% if status == value %}active{% endif %}" href="{% url 'communication_email_list' %}?status={{ value }}">{{ label }} · {{ status_counts|get_item:value|default:0 }}</a>
+    {% endfor %}
+</div>
+
+<div class="table-scroll email-table-scroll" aria-label="Таблица писем">
+    <table class="data-table compact-table">
+        <thead>
+            <tr>
+                <th>Клиент</th>
+                <th>Адрес</th>
+                <th>Шаблон</th>
+                <th>Автор</th>
+                <th>Статус</th>
+                <th>Время</th>
+                <th>Попыток</th>
+                <th>Backend</th>
+                <th>Ошибка</th>
+                <th>Действие</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for email in page.object_list %}
+                {% with latest=email.latest_attempt %}
+                    <tr>
+                        <td><a href="{% url 'distribution_detail' email.distribution.pk %}">{{ email.distribution.client_title|default:"Без названия" }}</a><br><span class="muted">{{ email.distribution.distr_no }}</span></td>
+                        <td>{{ email.recipient_email }}</td>
+                        <td>{{ email.template_version.template.name|default:"-" }}</td>
+                        <td>{{ email.created_by.username|default:"-" }}</td>
+                        <td><span class="badge">{{ email.user_status_label }}</span></td>
+                        <td>{{ email.updated_at|date:"d.m.Y H:i" }}</td>
+                        <td>{{ email.send_attempts.count }}</td>
+                        <td>{% if latest %}{{ latest.backend }}{% else %}-{% endif %}</td>
+                        <td>{% if email.last_error %}{{ email.last_error }}{% else %}-{% endif %}</td>
+                        <td>
+                            <div class="button-row">
+                                {% if email.status == "confirmed" and email.preparation_batch_id %}
+                                    <form method="post" action="{% url 'communication_queue_batch' email.preparation_batch_id %}">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="email_ids" value="{{ email.pk }}">
+                                        <button class="button secondary compact" type="submit">В тестовую очередь</button>
+                                    </form>
+                                {% endif %}
+                                {% if email.status == "temporary_failed" %}
+                                    <form method="post" action="{% url 'communication_retry_email' email.pk %}">
+                                        {% csrf_token %}
+                                        <button class="button secondary compact" type="submit">Повторить</button>
+                                    </form>
+                                {% endif %}
+                                {% if latest and latest.artifact_path and latest.backend == "file" %}
+                                    <a class="button secondary compact" href="{% url 'communication_download_attempt' latest.pk %}">.eml</a>
+                                {% endif %}
+                            </div>
+                        </td>
+                    </tr>
+                {% endwith %}
+            {% empty %}
+                <tr><td colspan="10">Писем пока нет.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div class="email-mobile-list">
+    {% for email in page.object_list %}
+        {% with latest=email.latest_attempt %}
+            <article class="email-mobile-card">
+                <div class="email-mobile-head">
+                    <div>
+                        <a href="{% url 'distribution_detail' email.distribution.pk %}">{{ email.distribution.client_title|default:"Без названия" }}</a>
+                        <div class="muted">{{ email.distribution.distr_no }}</div>
+                    </div>
+                    <span class="badge">{{ email.user_status_label }}</span>
+                </div>
+                <dl class="definition-list compact">
+                    <dt>Адрес</dt><dd>{{ email.recipient_email }}</dd>
+                    <dt>Шаблон</dt><dd>{{ email.template_version.template.name|default:"-" }}</dd>
+                    <dt>Время</dt><dd>{{ email.updated_at|date:"d.m.Y H:i" }}</dd>
+                    <dt>Попытки</dt><dd>{{ email.send_attempts.count }}</dd>
+                    <dt>Backend</dt><dd>{% if latest %}{{ latest.backend }}{% else %}-{% endif %}</dd>
+                    <dt>Ошибка</dt><dd>{% if email.last_error %}{{ email.last_error }}{% else %}-{% endif %}</dd>
+                </dl>
+                <div class="button-row">
+                    {% if email.status == "confirmed" and email.preparation_batch_id %}
+                        <form method="post" action="{% url 'communication_queue_batch' email.preparation_batch_id %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="email_ids" value="{{ email.pk }}">
+                            <button class="button secondary compact" type="submit">В тестовую очередь</button>
+                        </form>
+                    {% endif %}
+                    {% if email.status == "temporary_failed" %}
+                        <form method="post" action="{% url 'communication_retry_email' email.pk %}">
+                            {% csrf_token %}
+                            <button class="button secondary compact" type="submit">Повторить</button>
+                        </form>
+                    {% endif %}
+                    {% if latest and latest.artifact_path and latest.backend == "file" %}
+                        <a class="button secondary compact" href="{% url 'communication_download_attempt' latest.pk %}">.eml</a>
+                    {% endif %}
+                </div>
+            </article>
+        {% endwith %}
+    {% empty %}
+        <div class="empty-state compact">Писем пока нет.</div>
+    {% endfor %}
+</div>
+
+{% if page.paginator.num_pages > 1 %}
+    <div class="pagination">
+        {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}{% if status %}&status={{ status }}{% endif %}">Назад</a>{% endif %}
+        <span>Страница {{ page.number }} из {{ page.paginator.num_pages }}</span>
+        {% if page.has_next %}<a href="?page={{ page.next_page_number }}{% if status %}&status={{ status }}{% endif %}">Вперёд</a>{% endif %}
+    </div>
+{% endif %}
+{% endblock %}

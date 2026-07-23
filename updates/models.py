@@ -236,8 +236,12 @@ class UserActionLog(TimeStampedModel):
         EMAIL_PREVIEWED = "email_previewed", "Письмо просмотрено"
         EMAIL_CONFIRMED = "email_confirmed", "Письмо подтверждено"
         EMAIL_QUEUED = "email_queued", "Письмо поставлено в очередь"
-        EMAIL_SUBMITTED = "email_submitted", "Письмо передано SMTP"
+        EMAIL_WORKER_CLAIMED = "email_worker_claimed", "Письмо взято обработчиком"
+        EMAIL_SUBMITTED = "email_submitted", "Письмо обработано backend"
         EMAIL_FAILED = "email_failed", "Ошибка письма"
+        EMAIL_RETRIED = "email_retried", "Повтор письма"
+        EMAIL_LIMIT_BLOCKED = "email_limit_blocked", "Письмо заблокировано лимитом"
+        EMAIL_EMERGENCY_STOP = "email_emergency_stop", "Аварийная остановка почты"
         TEMPLATE_CHANGED = "template_changed", "Изменен шаблон письма"
         CHANNEL_CHANGED = "channel_changed", "Изменен канал отправки"
         PACKAGE_CHANGED = "package_changed", "Изменен комплект пополнения"
@@ -507,7 +511,7 @@ class OutgoingEmail(TimeStampedModel):
         CONFIRMED = "confirmed", "Подтверждено"
         QUEUED = "queued", "В очереди"
         SENDING = "sending", "Отправляется"
-        SUBMITTED = "submitted", "Передано SMTP"
+        SUBMITTED = "submitted", "Обработано backend"
         DELIVERED = "delivered", "Доставлено"
         TEMPORARY_FAILED = "temporary_failed", "Временная ошибка"
         PERMANENT_FAILED = "permanent_failed", "Постоянная ошибка"
@@ -568,6 +572,7 @@ class OutgoingEmail(TimeStampedModel):
     curator_signature_snapshot = models.TextField("подпись", blank=True)
     previewed_at = models.DateTimeField("просмотрено", null=True, blank=True)
     confirmed_at = models.DateTimeField("подтверждено", null=True, blank=True)
+    confirmed_fingerprint = models.CharField("fingerprint подтверждения", max_length=64, blank=True)
     queued_at = models.DateTimeField("поставлено в очередь", null=True, blank=True)
     submitted_at = models.DateTimeField("передано SMTP", null=True, blank=True)
     last_error = models.TextField("последняя ошибка", blank=True)
@@ -581,11 +586,44 @@ class OutgoingEmail(TimeStampedModel):
         ]
         indexes = [
             models.Index(fields=["status", "created_at"], name="upd_email_status_created_idx"),
+            models.Index(fields=["status", "queued_at"], name="upd_email_status_queued_idx"),
             models.Index(fields=["recipient_email"], name="upd_email_recipient_idx"),
+        ]
+        permissions = [
+            ("queue_test_email", "Can put confirmed email into test queue"),
+            ("retry_test_email", "Can retry test email"),
+            ("download_test_email_file", "Can download test email file"),
         ]
 
     def __str__(self) -> str:
-        return f"{self.recipient_email} {self.get_status_display()}"
+        return f"{self.recipient_email} {self.user_status_label}"
+
+    @staticmethod
+    def submitted_label_for_backend(backend: str) -> str:
+        backend = (backend or "").lower()
+        if backend == "file":
+            return "Сохранено в тестовый файл"
+        if backend == "locmem":
+            return "Обработано тестовым backend"
+        if backend == "smtp":
+            return "Передано SMTP"
+        return "Обработано backend"
+
+    @property
+    def latest_attempt(self):
+        prefetched = getattr(self, "_prefetched_objects_cache", {}).get("send_attempts")
+        if prefetched is not None:
+            return max(prefetched, key=lambda item: item.attempt_number, default=None)
+        return self.send_attempts.order_by("-attempt_number").first()
+
+    @property
+    def user_status_label(self) -> str:
+        if self.status == self.Status.SUBMITTED:
+            attempt = self.latest_attempt
+            return self.submitted_label_for_backend(attempt.backend if attempt else "")
+        if self.status == self.Status.DELIVERED:
+            return "Доставлено"
+        return self.get_status_display()
 
     def clean(self) -> None:
         super().clean()
@@ -620,8 +658,11 @@ class OutgoingEmail(TimeStampedModel):
         if new_status == self.Status.PREVIEWED:
             self.previewed_at = now
         elif new_status == self.Status.CONFIRMED:
+            from .email_preparation import snapshot_fingerprint
+
             self.confirmed_at = now
             self.confirmed_by = actor
+            self.confirmed_fingerprint = snapshot_fingerprint(self)
         elif new_status == self.Status.QUEUED:
             self.queued_at = now
         elif new_status == self.Status.SUBMITTED:
@@ -655,12 +696,27 @@ class OutgoingEmailRecipient(TimeStampedModel):
 
 
 class EmailSendAttempt(TimeStampedModel):
+    class AttemptResult(models.TextChoices):
+        STARTED = "started", "Начата"
+        SUBMITTED = "submitted", "Сохранено file backend"
+        TEMPORARY_FAILED = "temporary_failed", "Временная ошибка"
+        PERMANENT_FAILED = "permanent_failed", "Постоянная ошибка"
+
     email = models.ForeignKey(OutgoingEmail, related_name="send_attempts", on_delete=models.CASCADE)
     attempt_number = models.PositiveIntegerField("попытка")
+    backend = models.CharField("backend", max_length=32, default="file")
+    started_at = models.DateTimeField("начало", default=timezone.now)
+    finished_at = models.DateTimeField("окончание", null=True, blank=True)
+    worker_id = models.CharField("worker id", max_length=128, blank=True)
+    result = models.CharField("результат", max_length=32, choices=AttemptResult.choices, default=AttemptResult.STARTED)
     status_before = models.CharField("статус до", max_length=32)
     status_after = models.CharField("статус после", max_length=32)
     smtp_message_id = models.CharField("SMTP message id", max_length=255, blank=True)
     sanitized_error = models.TextField("очищенная ошибка", blank=True)
+    mime_sha256 = models.CharField("MIME SHA-256", max_length=64, blank=True)
+    artifact_path = models.CharField("file artifact", max_length=512, blank=True)
+    can_retry = models.BooleanField("можно повторить", default=False)
+    next_retry_at = models.DateTimeField("следующий повтор", null=True, blank=True)
 
     class Meta:
         verbose_name = "попытка отправки"
@@ -668,6 +724,10 @@ class EmailSendAttempt(TimeStampedModel):
         ordering = ["email", "attempt_number"]
         constraints = [
             models.UniqueConstraint(fields=["email", "attempt_number"], name="uniq_email_send_attempt_number"),
+        ]
+        indexes = [
+            models.Index(fields=["result", "created_at"], name="upd_attempt_result_idx"),
+            models.Index(fields=["backend", "created_at"], name="upd_attempt_backend_idx"),
         ]
 
 

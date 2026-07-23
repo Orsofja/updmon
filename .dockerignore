@@ -19,6 +19,9 @@ venv/
 # Runtime and collected assets
 staticfiles/
 *.log
+mail_outbox/
+var/mail_outbox/
+*.eml
 
 # Databases and backups
 backups/

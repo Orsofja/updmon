@@ -6,13 +6,28 @@
 <div class="section-title">
     <div>
         <h1>Предпросмотр писем</h1>
-        <p>Проверьте каждое письмо перед подтверждением. SMTP-отправка на этом этапе не выполняется.</p>
+        <p>Проверьте каждое письмо перед подтверждением. На этом этапе реальная отправка не выполняется.</p>
     </div>
-    <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
+    <div class="button-row">
+        <a class="button secondary" href="{% url 'communication_email_list' %}">Журнал писем</a>
+        <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
+    </div>
 </div>
 
 <div class="panel">
-    <strong>Итоговое количество писем:</strong> {{ total_emails }}
+    <div class="section-head">
+        <div>
+            <strong>Итоговое количество писем:</strong> {{ total_emails }}
+            <p class="muted">Текущий backend: {{ mail_backend_mode }}. File-backend сохраняет тестовое MIME-письмо локально и не доставляет его клиенту.</p>
+        </div>
+        {% if mail_emergency_stop %}
+            <span class="badge badge-red">Аварийная остановка включена</span>
+        {% elif not mail_sending_enabled %}
+            <span class="badge badge-muted">Тестовая очередь выключена</span>
+        {% else %}
+            <span class="badge badge-green">Тестовая очередь доступна</span>
+        {% endif %}
+    </div>
 </div>
 
 <form method="post" action="{% url 'communication_confirm_batch' batch.pk %}">
@@ -23,13 +38,18 @@
                 <div class="section-head">
                     <div>
                         <h2>{{ email.distribution.client_title|default:"Без названия" }} · {{ email.distribution.distr_no }}</h2>
-                        <p class="muted">{{ email.recipient_email }} · {{ email.get_status_display }}</p>
+                        <p class="muted">{{ email.recipient_email }} · {{ email.user_status_label }}</p>
                     </div>
                     <div class="button-row">
-                        {% if email.status != "confirmed" %}
+                        {% if email.status == "confirmed" %}
+                            <label class="check-row compact"><input type="checkbox" name="email_ids" value="{{ email.pk }}" checked> В очередь</label>
+                        {% endif %}
+                        {% if email.status != "confirmed" and email.status != "queued" and email.status != "sending" and email.status != "submitted" %}
                             <a class="button secondary compact" href="{% url 'communication_edit_email' email.pk %}">Редактировать</a>
                         {% endif %}
-                        <button class="button secondary compact" type="submit" formaction="{% url 'communication_cancel_email' email.pk %}">Исключить</button>
+                        {% if email.status != "submitted" %}
+                            <button class="button secondary compact" type="submit" formaction="{% url 'communication_cancel_email' email.pk %}">Исключить</button>
+                        {% endif %}
                     </div>
                 </div>
 
@@ -44,7 +64,7 @@
                             <dt>Reply-To</dt><dd>{{ email.reply_to_email_snapshot }}</dd>
                             <dt>Шаблон</dt><dd>{{ email.template_version.template.name|default:"-" }} v{{ email.template_version.version_number|default:"-" }}</dd>
                             <dt>Обзор</dt><dd>{% if email.digest_version %}{{ email.digest_version.title }} v{{ email.digest_version.version_number }}{% else %}Без обзора{% endif %}</dd>
-                            <dt>Будущее вложение</dt><dd>{% if email.package %}Будет приложено в следующем блоке{% else %}Не выбрано{% endif %}</dd>
+                            <dt>Вложение</dt><dd>{% if email.package %}Будет добавлено в следующем блоке{% else %}Не выбрано{% endif %}</dd>
                         </dl>
                     </div>
                     <div>
@@ -65,7 +85,8 @@
     {% if total_emails %}
         <div class="form-actions sticky-actions">
             <button class="button primary" type="submit">Подтвердить выбранные письма</button>
-            <span class="muted">Письма останутся в статусе «Подтверждено» и не будут поставлены в очередь.</span>
+            <button class="button secondary" type="submit" formaction="{% url 'communication_queue_batch' batch.pk %}">Поставить в тестовую очередь</button>
+            <span class="muted">Очередь test/file не является реальной отправкой и не меняет клиентскую отметку «Предупреждён».</span>
         </div>
     {% endif %}
 </form>

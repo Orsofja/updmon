@@ -16,8 +16,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=app:app . /app/
 
-RUN mkdir -p /app/staticfiles \
-    && chown app:app /app/staticfiles
+RUN mkdir -p /app/staticfiles /app/var/mail_outbox \
+    && chown -R app:app /app/staticfiles /app/var
 
 USER app
 

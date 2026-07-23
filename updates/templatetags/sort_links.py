@@ -34,3 +34,10 @@ def sort_indicator(request, key, param="sort"):
 @register.filter
 def table_distribution_version(value):
     return value if value in {"Сетевой (1)", "Сетевой (5)", "Сетевой (50)"} else ""
+
+
+@register.filter
+def get_item(mapping, key):
+    if mapping is None:
+        return None
+    return mapping.get(key)

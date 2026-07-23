@@ -10,6 +10,16 @@ DATA_UPLOAD_MAX_NUMBER_FILES = int(os.environ.get("DATA_UPLOAD_MAX_NUMBER_FILES"
 EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "Baltikons")
 EMAIL_FROM_ADDRESS = os.environ.get("EMAIL_FROM_ADDRESS", "baltikon@baltikon.lv")
 EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO", "baltikon@baltikon.lv")
+EMAIL_SENDING_ENABLED = os.environ.get("EMAIL_SENDING_ENABLED", "false").lower() == "true"
+EMAIL_BACKEND_MODE = os.environ.get("EMAIL_BACKEND_MODE", "file").strip().lower()
+MAIL_EMERGENCY_STOP = os.environ.get("MAIL_EMERGENCY_STOP", "false").lower() == "true"
+MAIL_FILE_OUTBOX_DIR = os.environ.get("MAIL_FILE_OUTBOX_DIR", "")
+MAIL_MAX_ATTEMPTS = int(os.environ.get("MAIL_MAX_ATTEMPTS", "3"))
+MAIL_RETRY_DELAY_SECONDS = int(os.environ.get("MAIL_RETRY_DELAY_SECONDS", "300"))
+MAIL_WORKER_POLL_SECONDS = int(os.environ.get("MAIL_WORKER_POLL_SECONDS", "10"))
+MAIL_MAX_PER_CONFIRMATION_BATCH = int(os.environ.get("MAIL_MAX_PER_CONFIRMATION_BATCH", "20"))
+MAIL_MAX_PER_HOUR = int(os.environ.get("MAIL_MAX_PER_HOUR", "40"))
+MAIL_MAX_PER_DAY = int(os.environ.get("MAIL_MAX_PER_DAY", "250"))
 
 INSTALLED_APPS = [
     "django.contrib.admin",

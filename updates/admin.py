@@ -136,7 +136,7 @@ class OutgoingEmailAdmin(admin.ModelAdmin):
     list_display = ("recipient_email", "distribution", "status", "created_by", "created_at", "queued_at", "submitted_at")
     list_filter = ("status", "channel")
     search_fields = ("recipient_email", "distribution__distr_no", "distribution__client_title", "subject_snapshot")
-    readonly_fields = ("idempotency_key", "previewed_at", "confirmed_at", "queued_at", "submitted_at")
+    readonly_fields = ("idempotency_key", "confirmed_fingerprint", "previewed_at", "confirmed_at", "queued_at", "submitted_at")
     inlines = [OutgoingEmailRecipientInline, OutgoingEmailAttachmentInline]
 
 
@@ -148,8 +148,10 @@ class EmailPreparationBatchAdmin(admin.ModelAdmin):
 
 @admin.register(EmailSendAttempt)
 class EmailSendAttemptAdmin(admin.ModelAdmin):
-    list_display = ("email", "attempt_number", "status_before", "status_after", "created_at")
-    search_fields = ("email__recipient_email", "smtp_message_id", "sanitized_error")
+    list_display = ("email", "attempt_number", "backend", "result", "status_before", "status_after", "started_at", "finished_at")
+    list_filter = ("backend", "result", "can_retry")
+    search_fields = ("email__recipient_email", "smtp_message_id", "sanitized_error", "mime_sha256", "artifact_path")
+    readonly_fields = ("mime_sha256", "artifact_path", "started_at", "finished_at")
 
 
 @admin.register(EmailDeliveryEvent)

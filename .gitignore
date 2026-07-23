@@ -51,6 +51,9 @@ docs/backups/
 docs/backups/*.dump
 docs/phase_7_5d_exports/
 docs/phase_7_5d_exports/*.xlsx
+mail_outbox/
+var/mail_outbox/
+*.eml
 
 # Generated screenshots/HTML may contain real acceptance client data
 docs/phase_*_screenshots/

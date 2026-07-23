@@ -366,8 +366,13 @@
         .definition-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; margin: 0; }
         .definition-list dt { color: var(--muted); }
         .definition-list dd { margin: 0; overflow-wrap: anywhere; }
+        .definition-list.compact { grid-template-columns: 94px minmax(0, 1fr); gap: 6px 10px; }
         .plain-preview { white-space: pre-wrap; overflow-wrap: anywhere; background: #F8FAFC; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-3); font-family: Arial, Helvetica, sans-serif; }
         .email-preview-frame { width: 100%; min-height: 260px; border: 1px solid var(--border); border-radius: var(--radius-md); background: #fff; }
+        .email-mobile-list { display: none; }
+        .email-mobile-card { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); padding: var(--space-3); display: grid; gap: var(--space-3); }
+        .email-mobile-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+        .email-mobile-head .badge { flex: 0 0 auto; max-width: 45%; white-space: normal; text-align: right; }
         .desktop-th { display: inline; }
         .mobile-th { display: none; }
         .stacked-th { line-height: 1.05; }
@@ -621,6 +626,11 @@
             .matrix-table { min-width: 680px; }
             .compact-table .contact-cell { min-width: 110px; max-width: 170px; }
             .compact-table .client-cell { min-width: 130px; max-width: 180px; }
+            .email-table-scroll { display: none; }
+            .email-mobile-list { display: grid; gap: var(--space-3); }
+            .email-mobile-card .button-row { align-items: stretch; flex-direction: column; }
+            .email-mobile-card .button-row form, .email-mobile-card .button-row .button { width: 100%; }
+            .email-mobile-card .button-row button { width: 100%; }
             .email-copy-toolbar { align-items: stretch; flex-direction: column; }
             .email-copy-toolbar .button { width: 100%; }
             .desktop-table { display: none; }
@@ -680,6 +690,7 @@
                 <a class="nav-link {% if request.resolver_match.url_name == 'excel_import' %}is-active{% endif %}" href="{% url 'excel_import' %}">Импорт Excel</a>
                 <a class="nav-link {% if request.resolver_match.url_name == 'xml_import' %}is-active{% endif %}" href="{% url 'xml_import' %}">Импорт XML</a>
                 <a class="nav-link {% if request.resolver_match.url_name == 'import_log' %}is-active{% endif %}" href="{% url 'import_log' %}">Журнал импортов</a>
+                <a class="nav-link {% if request.resolver_match.url_name == 'communication_email_list' %}is-active{% endif %}" href="{% url 'communication_email_list' %}">Журнал писем</a>
             </div>
             <div class="nav-group">
                 <p class="nav-title">Настройки</p>
