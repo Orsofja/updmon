@@ -5,8 +5,10 @@ from django.contrib.auth.models import Permission
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
 
+from updates.email_preparation import parse_email_addresses, render_template_text, sanitize_html
 from updates.email_workflow import validate_email_status_transition
 from updates.models import (
     ClientDistribution,
@@ -268,3 +270,217 @@ class CommunicationModelTests(TestCase):
 
         self.assertEqual(curator.work_email, "work@example.com")
         self.assertEqual(curator.email_signature, "Inna Signature")
+
+
+class CommunicationPreparationTests(TestCase):
+    def setUp(self):
+        self.curator_user = get_user_model().objects.create_user(username="inna", password="password")
+        self.admin_user = get_user_model().objects.create_user(username="admin", password="password", is_staff=True)
+        self.own = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Own Client",
+            curator_code="16",
+            curator_name="Inna",
+            email="Client@Example.com; second@example.com, bad-value\nSECOND@example.com",
+        )
+        self.other = ClientDistribution.objects.create(
+            distr_no="1986",
+            client_title="Other Client",
+            curator_code="10",
+            curator_name="Tatjana",
+            email="other@example.com",
+        )
+        CuratorAccount.objects.update_or_create(
+            code="16",
+            defaults={
+                "display_name": "Inna",
+                "user": self.curator_user,
+                "work_email": "inna@example.com",
+                "work_phone": "+371 20000000",
+                "position": "Consultant",
+                "email_signature": "Inna Signature",
+            },
+        )
+        self.channel = EmailChannel.objects.create(
+            name="Preview channel",
+            env_prefix="PREVIEW",
+            is_active=True,
+            from_name="Baltikons",
+            from_email="baltikon@baltikon.lv",
+            reply_to_email="baltikon@baltikon.lv",
+        )
+        self.template = EmailTemplate.objects.create(
+            name="Soft reminder",
+            kind=EmailTemplate.TemplateKind.SOFT_REMINDER,
+            subject="Update for {{ client_name }}",
+            html_body="<p>Hello {{ client_name }}</p><script>alert(1)</script><a href=\"javascript:bad\">bad</a>",
+            text_body="Hello {{ client_name }}",
+        )
+        self.template_version = self.template.create_version(created_by=self.admin_user)
+        self.digest = UpdateDigest.objects.create(
+            title="Digest",
+            update_period="July",
+            html_body="<p>Digest <strong>content</strong></p>",
+            text_body="Digest content",
+            status=UpdateDigest.DigestStatus.ACTIVE,
+        )
+        self.digest_version = self.digest.create_version(created_by=self.admin_user)
+
+    def test_parse_multiple_addresses_normalizes_and_deduplicates(self):
+        parsed = parse_email_addresses("A@EXAMPLE.COM; b@example.com, a@example.com\nbad @ nope")
+
+        self.assertEqual(parsed["valid"], ["a@example.com", "b@example.com"])
+        self.assertIn("bad", parsed["invalid"])
+        self.assertIn("@", parsed["invalid"])
+
+    def test_unknown_and_unsafe_template_constructs_are_rejected(self):
+        with self.assertRaises(Exception):
+            render_template_text("{{ user.password }}", {}, html=False)
+        with self.assertRaises(Exception):
+            render_template_text("{% debug %}", {}, html=True)
+        with self.assertRaises(Exception):
+            render_template_text("{{ DJANGO_SECRET_KEY }}", {}, html=False)
+
+    def test_html_sanitizer_removes_active_content_and_dangerous_links(self):
+        html = sanitize_html('<p onclick="bad()">Text</p><script>bad()</script><a href="javascript:bad()">link</a><a href="https://safe.example">safe</a>')
+
+        self.assertIn("<p>Text</p>", html)
+        self.assertNotIn("onclick", html)
+        self.assertNotIn("script", html)
+        self.assertNotIn("javascript", html)
+        self.assertIn('href="https://safe.example"', html)
+
+    def test_prepare_page_shows_valid_and_invalid_addresses(self):
+        self.client.login(username="inna", password="password")
+        response = self.client.get(reverse("communication_prepare"), {"distribution": self.own.pk})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "client@example.com")
+        self.assertContains(response, "second@example.com")
+        self.assertContains(response, "bad-value")
+
+    def test_curator_cannot_prepare_foreign_client_by_post(self):
+        self.client.login(username="inna", password="password")
+        response = self.client.post(reverse("communication_prepare"), {"distribution_ids": [self.other.pk]})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+
+    def test_prepare_creates_one_draft_per_selected_unique_address(self):
+        self.client.login(username="inna", password="password")
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.own.pk),
+                "selected_emails": [f"{self.own.pk}:client@example.com", f"{self.own.pk}:second@example.com"],
+                "template": self.template.pk,
+                "channel": self.channel.pk,
+                "digest": self.digest.pk,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(OutgoingEmail.objects.count(), 2)
+        self.assertEqual(set(OutgoingEmail.objects.values_list("recipient_email", flat=True)), {"client@example.com", "second@example.com"})
+        self.assertTrue(OutgoingEmail.objects.filter(status=OutgoingEmail.Status.DRAFT).exists())
+
+    def test_preview_sets_previewed_but_not_queued(self):
+        self.client.login(username="inna", password="password")
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        email = self.make_draft(batch=batch)
+
+        response = self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.PREVIEWED)
+        self.assertIsNotNone(email.previewed_at)
+        self.assertIsNone(email.queued_at)
+
+    def test_confirm_requires_fresh_preview_fingerprint_and_does_not_queue(self):
+        self.client.login(username="inna", password="password")
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        email = self.make_draft(batch=batch)
+        preview = self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+        self.assertEqual(preview.status_code, 200)
+        email.refresh_from_db()
+
+        response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{email.pk}": "stale"})
+        self.assertEqual(response.status_code, 302)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.PREVIEWED)
+
+        from updates.email_preparation import snapshot_fingerprint
+
+        response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{email.pk}": snapshot_fingerprint(email)})
+        self.assertEqual(response.status_code, 302)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
+        self.assertIsNotNone(email.confirmed_at)
+        self.assertIsNone(email.queued_at)
+
+    def test_editing_previewed_email_requires_new_preview_before_confirmation(self):
+        self.client.login(username="inna", password="password")
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        email = self.make_draft(batch=batch)
+        self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.PREVIEWED)
+
+        response = self.client.post(
+            reverse("communication_edit_email", args=[email.pk]),
+            {
+                "subject_snapshot": "Changed",
+                "html_body_snapshot": "<p>Changed</p>",
+                "text_body_snapshot": "Changed",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.DRAFT)
+
+    def test_admin_can_prepare_any_portfolio(self):
+        self.client.login(username="admin", password="password")
+        response = self.client.get(reverse("communication_prepare"), {"distribution": self.other.pk})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "other@example.com")
+
+    def test_staff_only_template_is_not_available_to_curator(self):
+        staff_template = EmailTemplate.objects.create(
+            name="Staff only",
+            kind=EmailTemplate.TemplateKind.FIRM_REMINDER,
+            subject="Staff",
+            html_body="<p>Staff</p>",
+            text_body="Staff",
+            staff_only=True,
+        )
+        self.client.login(username="inna", password="password")
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.own.pk),
+                "selected_emails": [f"{self.own.pk}:client@example.com"],
+                "template": staff_template.pk,
+                "channel": self.channel.pk,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+
+    def make_draft(self, *, batch):
+        from updates.email_preparation import create_email_draft
+
+        return create_email_draft(
+            distribution=self.own,
+            recipient_email="client@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.curator_user,
+            preparation_batch=batch,
+        )

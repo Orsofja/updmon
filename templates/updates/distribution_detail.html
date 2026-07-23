@@ -33,6 +33,7 @@
         {% if distribution.distr_no %}
             <a class="button secondary" href="https://crm.baltikon.lv/?query=&product={{ distribution.distr_no }}" target="_blank" rel="noopener">Найти в CRM</a>
         {% endif %}
+        <a class="button secondary" href="{% url 'communication_prepare' %}?distribution={{ distribution.pk }}">Подготовить письмо</a>
         <a class="button" href="{% url 'distribution_edit' distribution.pk %}">Редактировать</a>
         {% if distribution.state != "archived" %}
             <a class="button secondary" href="{% url 'archive_distribution' distribution.pk %}">В архив</a>

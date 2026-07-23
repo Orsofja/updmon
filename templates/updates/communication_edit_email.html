@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+
+{% block title %}Редактирование письма{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>Редактирование письма</h1>
+        <p>{{ email.distribution.client_title|default:"Без названия" }} · {{ email.recipient_email }}</p>
+    </div>
+</div>
+
+<form method="post" class="panel">
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+        <div class="message error">{{ form.non_field_errors }}</div>
+    {% endif %}
+    <label>{{ form.subject_snapshot.label }} {{ form.subject_snapshot }}</label>
+    {{ form.subject_snapshot.errors }}
+    <label>{{ form.html_body_snapshot.label }} {{ form.html_body_snapshot }}</label>
+    {{ form.html_body_snapshot.errors }}
+    <label>{{ form.text_body_snapshot.label }} {{ form.text_body_snapshot }}</label>
+    {{ form.text_body_snapshot.errors }}
+    <div class="form-actions">
+        <button class="button primary" type="submit">Сохранить черновик</button>
+        <a class="button secondary" href="{% url 'communication_preview_batch' email.preparation_batch_id %}">Отмена</a>
+    </div>
+</form>
+{% endblock %}

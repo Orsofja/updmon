@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block title %}Предпросмотр писем{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>Предпросмотр писем</h1>
+        <p>Проверьте каждое письмо перед подтверждением. SMTP-отправка на этом этапе не выполняется.</p>
+    </div>
+    <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
+</div>
+
+<div class="panel">
+    <strong>Итоговое количество писем:</strong> {{ total_emails }}
+</div>
+
+<form method="post" action="{% url 'communication_confirm_batch' batch.pk %}">
+    {% csrf_token %}
+    {% for row in emails %}
+        {% with email=row.email %}
+            <article class="panel">
+                <div class="section-head">
+                    <div>
+                        <h2>{{ email.distribution.client_title|default:"Без названия" }} · {{ email.distribution.distr_no }}</h2>
+                        <p class="muted">{{ email.recipient_email }} · {{ email.get_status_display }}</p>
+                    </div>
+                    <div class="button-row">
+                        {% if email.status != "confirmed" %}
+                            <a class="button secondary compact" href="{% url 'communication_edit_email' email.pk %}">Редактировать</a>
+                        {% endif %}
+                        <button class="button secondary compact" type="submit" formaction="{% url 'communication_cancel_email' email.pk %}">Исключить</button>
+                    </div>
+                </div>
+
+                <input type="hidden" name="fingerprint_{{ email.pk }}" value="{{ row.fingerprint }}">
+
+                <div class="grid">
+                    <div>
+                        <h3>Параметры</h3>
+                        <dl class="definition-list">
+                            <dt>Канал</dt><dd>{{ email.channel.name|default:"-" }}</dd>
+                            <dt>From</dt><dd>{{ email.from_name_snapshot }} &lt;{{ email.from_email_snapshot }}&gt;</dd>
+                            <dt>Reply-To</dt><dd>{{ email.reply_to_email_snapshot }}</dd>
+                            <dt>Шаблон</dt><dd>{{ email.template_version.template.name|default:"-" }} v{{ email.template_version.version_number|default:"-" }}</dd>
+                            <dt>Обзор</dt><dd>{% if email.digest_version %}{{ email.digest_version.title }} v{{ email.digest_version.version_number }}{% else %}Без обзора{% endif %}</dd>
+                            <dt>Будущее вложение</dt><dd>{% if email.package %}Будет приложено в следующем блоке{% else %}Не выбрано{% endif %}</dd>
+                        </dl>
+                    </div>
+                    <div>
+                        <h3>Plain text</h3>
+                        <pre class="plain-preview">{{ email.text_body_snapshot }}</pre>
+                    </div>
+                </div>
+
+                <h3>Тема</h3>
+                <div class="panel-subtle">{{ email.subject_snapshot }}</div>
+
+                <h3>HTML-представление</h3>
+                <iframe class="email-preview-frame" sandbox="" srcdoc="{{ email.html_body_snapshot|escape }}"></iframe>
+            </article>
+        {% endwith %}
+    {% endfor %}
+
+    {% if total_emails %}
+        <div class="form-actions sticky-actions">
+            <button class="button primary" type="submit">Подтвердить выбранные письма</button>
+            <span class="muted">Письма останутся в статусе «Подтверждено» и не будут поставлены в очередь.</span>
+        </div>
+    {% endif %}
+</form>
+{% endblock %}

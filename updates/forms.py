@@ -3,7 +3,8 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
 from django.db.models import Q
 
-from .models import ClientDistribution, CuratorAccount, StatusThreshold
+from .email_preparation import validate_template_variables
+from .models import ClientDistribution, CuratorAccount, EmailChannel, EmailTemplate, OutgoingEmail, StatusThreshold, UpdateDigest
 from .excel_importer import excel_distribution_numbers
 from .utils import normalize_distribution_no
 
@@ -120,7 +121,7 @@ class StaffPasswordChangeForm(SetPasswordForm):
 class CuratorAccountForm(forms.ModelForm):
     class Meta:
         model = CuratorAccount
-        fields = ("user",)
+        fields = ("user", "work_email", "work_phone", "position", "email_signature")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -129,6 +130,83 @@ class CuratorAccountForm(forms.ModelForm):
         self.fields["user"].queryset = User.objects.filter(is_active=True).order_by("username")
         self.fields["user"].required = False
         self.fields["user"].empty_label = "Не назначена"
+        self.fields["work_email"].label = "Рабочий e-mail"
+        self.fields["work_phone"].label = "Рабочий телефон"
+        self.fields["position"].label = "Должность"
+        self.fields["email_signature"].label = "Подпись для писем"
+        self.fields["email_signature"].widget.attrs["rows"] = 4
+
+
+class EmailPreparationForm(forms.Form):
+    distributions = forms.CharField(widget=forms.HiddenInput)
+    selected_emails = forms.MultipleChoiceField(label="Адреса", required=True, widget=forms.CheckboxSelectMultiple)
+    template = forms.ModelChoiceField(label="Шаблон", queryset=EmailTemplate.objects.none())
+    channel = forms.ModelChoiceField(label="Канал", queryset=EmailChannel.objects.none())
+    digest = forms.ModelChoiceField(label="Обзор обновления", queryset=UpdateDigest.objects.none(), required=False, empty_label="Без обзора")
+    manual_update_reason = forms.CharField(label="Причина раннего выбора файлового шаблона", required=False, widget=forms.Textarea(attrs={"rows": 2}))
+
+    def __init__(self, *args, email_choices=None, user=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        email_choices = email_choices or []
+        self.fields["selected_emails"].choices = [
+            (item["value"], item["label"]) if isinstance(item, dict) else (item, item)
+            for item in email_choices
+        ]
+        template_queryset = EmailTemplate.objects.filter(is_active=True)
+        if user is not None and not user.is_staff and not user.is_superuser:
+            template_queryset = template_queryset.filter(staff_only=False)
+        self.fields["template"].queryset = template_queryset.order_by("kind", "name")
+        self.fields["channel"].queryset = EmailChannel.objects.filter(is_active=True).order_by("name")
+        self.fields["digest"].queryset = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE).order_by("-updated_at")
+
+    def clean_distributions(self):
+        value = self.cleaned_data["distributions"]
+        ids = []
+        for item in value.split(","):
+            item = item.strip()
+            if item:
+                try:
+                    ids.append(int(item))
+                except ValueError as exc:
+                    raise forms.ValidationError("Некорректный список клиентов.") from exc
+        if not ids:
+            raise forms.ValidationError("Не выбраны клиенты.")
+        return ids
+
+    def clean(self):
+        cleaned = super().clean()
+        template = cleaned.get("template")
+        selected_emails = cleaned.get("selected_emails") or []
+        if len(selected_emails) != len({email.lower() for email in selected_emails}):
+            self.add_error("selected_emails", "В подготовке есть повторяющиеся адреса.")
+        if template:
+            try:
+                validate_template_variables(template.subject, template.html_body, template.text_body)
+            except forms.ValidationError as exc:
+                self.add_error("template", exc)
+        return cleaned
+
+
+class OutgoingEmailEditForm(forms.ModelForm):
+    class Meta:
+        model = OutgoingEmail
+        fields = ("subject_snapshot", "html_body_snapshot", "text_body_snapshot")
+        widgets = {
+            "html_body_snapshot": forms.Textarea(attrs={"rows": 10}),
+            "text_body_snapshot": forms.Textarea(attrs={"rows": 8}),
+        }
+
+    def clean(self):
+        cleaned = super().clean()
+        try:
+            validate_template_variables(
+                cleaned.get("subject_snapshot", ""),
+                cleaned.get("html_body_snapshot", ""),
+                cleaned.get("text_body_snapshot", ""),
+            )
+        except forms.ValidationError as exc:
+            raise forms.ValidationError(exc)
+        return cleaned
 
 
 class StatusThresholdForm(forms.ModelForm):

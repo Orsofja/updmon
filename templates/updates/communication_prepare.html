@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+
+{% block title %}Подготовка письма{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>Подготовка письма</h1>
+        <p>Выберите адреса, шаблон, канал и обзор. Письма будут только подготовлены и показаны в предпросмотре.</p>
+    </div>
+</div>
+
+<div class="panel">
+    <h2>Выбранные клиенты</h2>
+    {% if inaccessible_count %}
+        <div class="message warning">Часть выбранных записей недоступна вашему пользователю и исключена: {{ inaccessible_count }}.</div>
+    {% endif %}
+    <div class="table-shell">
+        <table class="compact-table">
+            <tr>
+                <th>Клиент</th>
+                <th>Distr no.</th>
+                <th>Найденные адреса</th>
+                <th>Исключено</th>
+                <th>Рекомендация</th>
+            </tr>
+            {% for row in address_rows %}
+                <tr>
+                    <td class="client-cell">{{ row.distribution.client_title|default:"Без названия" }}</td>
+                    <td>{{ row.distribution.distr_no|default:"-" }}</td>
+                    <td>
+                        {% for item in row.valid %}
+                            <div class="nowrap">{{ item.address }}</div>
+                        {% empty %}
+                            <span class="muted">Корректных адресов нет</span>
+                        {% endfor %}
+                    </td>
+                    <td>
+                        {% for item in row.invalid %}
+                            <span class="status-badge gray">{{ item }}</span>
+                        {% empty %}
+                            <span class="muted">-</span>
+                        {% endfor %}
+                    </td>
+                    <td>{{ row.recommendation_reason }}</td>
+                </tr>
+            {% endfor %}
+        </table>
+    </div>
+</div>
+
+<form method="post" class="panel">
+    {% csrf_token %}
+    <input type="hidden" name="prepare_action" value="create">
+    {{ form.distributions }}
+
+    {% if form.non_field_errors %}
+        <div class="message error">{{ form.non_field_errors }}</div>
+    {% endif %}
+
+    <div class="grid">
+        <div>
+            <h2>Адреса</h2>
+            <p class="muted">Один выбранный адрес создаст одно персональное письмо.</p>
+            {{ form.selected_emails.errors }}
+            <div class="choice-list">
+                {{ form.selected_emails }}
+            </div>
+        </div>
+        <div>
+            <h2>Настройки письма</h2>
+            <label>{{ form.template.label }} {{ form.template }}</label>
+            {{ form.template.errors }}
+            <label>{{ form.channel.label }} {{ form.channel }}</label>
+            {{ form.channel.errors }}
+            <label>{{ form.digest.label }} {{ form.digest }}</label>
+            {{ form.digest.errors }}
+            <label>{{ form.manual_update_reason.label }} {{ form.manual_update_reason }}</label>
+            <p class="muted">Нужно только если файловый шаблон выбран раньше 90 дней. Вложение появится в следующем блоке.</p>
+            {{ form.manual_update_reason.errors }}
+        </div>
+    </div>
+
+    <div class="panel-subtle">
+        <strong>Служебные параметры отправителя</strong>
+        <div>From: {{ from_name }} &lt;{{ from_email }}&gt;</div>
+        <div>Reply-To: {{ reply_to }}</div>
+    </div>
+
+    <div class="form-actions">
+        <button class="button primary" type="submit">Подготовить предпросмотр</button>
+        <a class="button secondary" href="{% url 'distribution_list' %}">Отмена</a>
+    </div>
+</form>
+{% endblock %}

@@ -7,6 +7,9 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-secret-key")
 DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
 ALLOWED_HOSTS = [host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if host.strip()]
 DATA_UPLOAD_MAX_NUMBER_FILES = int(os.environ.get("DATA_UPLOAD_MAX_NUMBER_FILES", "300"))
+EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "Baltikons")
+EMAIL_FROM_ADDRESS = os.environ.get("EMAIL_FROM_ADDRESS", "baltikon@baltikon.lv")
+EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO", "baltikon@baltikon.lv")
 
 INSTALLED_APPS = [
     "django.contrib.admin",

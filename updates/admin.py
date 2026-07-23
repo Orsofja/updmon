@@ -81,8 +81,8 @@ class EmailChannelAdmin(admin.ModelAdmin):
 
 @admin.register(EmailTemplate)
 class EmailTemplateAdmin(admin.ModelAdmin):
-    list_display = ("name", "kind", "is_active", "updated_at")
-    list_filter = ("kind", "is_active")
+    list_display = ("name", "kind", "is_active", "staff_only", "updated_at")
+    list_filter = ("kind", "is_active", "staff_only")
     search_fields = ("name", "subject")
 
 

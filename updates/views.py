@@ -13,7 +13,7 @@ from django.conf import settings
 from django.core.paginator import Paginator
 from django.core.exceptions import TooManyFilesSent
 from django.db.models import Count
-from django.http import HttpResponse
+from django.http import HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -24,9 +24,18 @@ from .analytics import build_analytics
 from .action_log import log_user_action
 from .client_services import link_placeholder_to_existing_client, save_client_distribution_form, split_merged_distribution_into_existing_client
 from .excel_importer import import_excel_content
-from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, ExcelImportForm, LinkPlaceholderDistributionForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, XmlImportForm
+from .email_preparation import (
+    accessible_distributions_for_user,
+    create_email_draft,
+    parse_email_addresses,
+    recommended_template_kind,
+    render_email_snapshot,
+    sanitize_html,
+    snapshot_fingerprint,
+)
+from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, XmlImportForm
 from .importers import import_xml_content
-from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, StatusThreshold, UpdateEvent, UserActionLog, XmlImport
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateEvent, UserActionLog, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity, calculate_regularity_from_dates
 from .status_engine import get_update_status, restore_distribution, status_interval_labels, update_status_from_latest_event
 
@@ -675,6 +684,281 @@ def email_items(value: str) -> list[dict]:
         is_email = re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", item) is not None
         items.append({"value": item, "is_email": is_email})
     return items
+
+
+def latest_template_version(template: EmailTemplate, user=None) -> EmailTemplateVersion:
+    version = template.versions.order_by("-version_number").first()
+    return version or template.create_version(created_by=user)
+
+
+def latest_digest_version(digest: UpdateDigest | None, user=None):
+    if digest is None:
+        return None
+    version = digest.versions.order_by("-version_number").first()
+    return version or digest.create_version(created_by=user)
+
+
+def communication_distribution_ids_from_request(request) -> list[int]:
+    values = request.POST.getlist("distribution_ids") or request.GET.getlist("distribution")
+    if not values and request.GET.get("distributions"):
+        values = request.GET.get("distributions", "").split(",")
+    if not values and request.POST.get("distributions"):
+        values = request.POST.get("distributions", "").split(",")
+    ids = []
+    for value in values:
+        try:
+            ids.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    return ids
+
+
+@login_required
+def communication_prepare(request):
+    distribution_ids = communication_distribution_ids_from_request(request)
+    distributions = list(accessible_distributions_for_user(request.user, distribution_ids))
+    inaccessible_count = max(len(set(distribution_ids)) - len({item.pk for item in distributions}), 0)
+    if not distribution_ids:
+        messages.error(request, "Выберите клиентов для подготовки письма.")
+        return redirect("distribution_list")
+    if not distributions:
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.EMAIL_FAILED,
+            title="Подготовка письма заблокирована",
+            description="Нет доступных клиентских записей для выбранных идентификаторов.",
+        )
+        messages.error(request, "Нет доступных клиентов для подготовки письма.")
+        return redirect("distribution_list")
+
+    address_rows = []
+    email_choices = []
+    invalid_fragments = []
+    recommended_counts = defaultdict(int)
+    for distribution in distributions:
+        parsed = parse_email_addresses(distribution.email)
+        recommendation, reason = recommended_template_kind(distribution)
+        recommended_counts[recommendation] += 1
+        row_choices = []
+        for address in parsed["valid"]:
+            token = f"{distribution.pk}:{address}"
+            email_choices.append({"value": token, "label": address})
+            row_choices.append({"token": token, "address": address})
+        for item in parsed["invalid"]:
+            invalid_fragments.append({"distribution": distribution, "value": item})
+        address_rows.append(
+            {
+                "distribution": distribution,
+                "valid": row_choices,
+                "invalid": parsed["invalid"],
+                "recommendation": recommendation,
+                "recommendation_reason": reason,
+            }
+        )
+
+    initial_template_kind = max(recommended_counts, key=recommended_counts.get) if recommended_counts else EmailTemplate.TemplateKind.SOFT_REMINDER
+    initial_template = EmailTemplate.objects.filter(is_active=True, kind=initial_template_kind).order_by("name").first()
+    if initial_template is None:
+        initial_template = EmailTemplate.objects.filter(is_active=True).order_by("kind", "name").first()
+    initial_channel = EmailChannel.objects.filter(is_active=True).order_by("name").first()
+    initial_digest = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE).order_by("-updated_at").first()
+
+    if request.method == "POST" and request.POST.get("prepare_action") == "create":
+        form = EmailPreparationForm(request.POST, email_choices=email_choices, user=request.user)
+        if form.is_valid():
+            selected_tokens = form.cleaned_data["selected_emails"]
+            token_map = {f"{distribution.pk}:{address}": (distribution, address) for distribution in distributions for address in parse_email_addresses(distribution.email)["valid"]}
+            selected_pairs = [token_map[token] for token in selected_tokens if token in token_map]
+            manual_template = form.cleaned_data["template"].kind == EmailTemplate.TemplateKind.MANUAL_UPDATE
+            early_manual = [
+                distribution
+                for distribution, _address in selected_pairs
+                if (get_update_status(distribution).days_without_update or 0) < 90
+            ]
+            if manual_template and early_manual and not form.cleaned_data.get("manual_update_reason"):
+                form.add_error("manual_update_reason", "Для выбора файлового шаблона раньше 90 дней укажите причину.")
+            else:
+                template_version = latest_template_version(form.cleaned_data["template"], request.user)
+                digest_version = latest_digest_version(form.cleaned_data.get("digest"), request.user)
+                batch = EmailPreparationBatch.objects.create(created_by=request.user, note=f"Подготовлено писем: {len(selected_pairs)}")
+                created_emails = []
+                for distribution, address in selected_pairs:
+                    email = create_email_draft(
+                        distribution=distribution,
+                        recipient_email=address,
+                        template_version=template_version,
+                        digest_version=digest_version,
+                        channel=form.cleaned_data["channel"],
+                        created_by=request.user,
+                        preparation_batch=batch,
+                    )
+                    created_emails.append(email)
+                    log_user_action(
+                        actor=request.user,
+                        action_type=UserActionLog.ActionType.EMAIL_DRAFT_CREATED,
+                        title="Создан черновик письма",
+                        distribution=distribution,
+                        metadata={"email_id": email.pk, "batch_id": batch.pk},
+                    )
+                log_user_action(
+                    actor=request.user,
+                    action_type=UserActionLog.ActionType.EMAIL_DRAFT_CREATED,
+                    title="Начата подготовка писем",
+                    description=f"Создано черновиков: {len(created_emails)}",
+                    metadata={"batch_id": batch.pk, "count": len(created_emails)},
+                )
+                messages.success(request, f"Черновики подготовлены: {len(created_emails)}.")
+                return redirect("communication_preview_batch", batch_id=batch.pk)
+        if form.errors:
+            log_user_action(
+                actor=request.user,
+                action_type=UserActionLog.ActionType.EMAIL_FAILED,
+                title="Подготовка письма заблокирована",
+                description="Форма подготовки содержит ошибки.",
+                metadata={"error_fields": list(form.errors.keys())},
+            )
+    else:
+        initial = {
+            "distributions": ",".join(str(item.pk) for item in distributions),
+            "selected_emails": [item["value"] for item in email_choices],
+            "template": initial_template.pk if initial_template else None,
+            "channel": initial_channel.pk if initial_channel else None,
+            "digest": initial_digest.pk if initial_digest else None,
+        }
+        form = EmailPreparationForm(initial=initial, email_choices=email_choices, user=request.user)
+
+    return render(
+        request,
+        "updates/communication_prepare.html",
+        {
+            "form": form,
+            "distributions": distributions,
+            "address_rows": address_rows,
+            "invalid_fragments": invalid_fragments,
+            "inaccessible_count": inaccessible_count,
+            "email_choices_count": len(email_choices),
+            "from_name": settings.EMAIL_FROM_NAME,
+            "from_email": settings.EMAIL_FROM_ADDRESS,
+            "reply_to": settings.EMAIL_REPLY_TO,
+        },
+    )
+
+
+@login_required
+def communication_preview_batch(request, batch_id):
+    batch = get_object_or_404(EmailPreparationBatch, pk=batch_id)
+    emails = list(batch.emails.select_related("distribution", "channel", "template_version__template", "digest_version__digest").order_by("distribution__client_title", "recipient_email"))
+    for email in emails:
+        if email.status == OutgoingEmail.Status.DRAFT:
+            email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=request.user)
+            log_user_action(
+                actor=request.user,
+                action_type=UserActionLog.ActionType.EMAIL_PREVIEWED,
+                title="Открыт предпросмотр письма",
+                distribution=email.distribution,
+                metadata={"email_id": email.pk, "batch_id": batch.pk},
+            )
+    emails = list(batch.emails.select_related("distribution", "channel", "template_version__template", "digest_version__digest").order_by("distribution__client_title", "recipient_email"))
+    return render(
+        request,
+        "updates/communication_preview.html",
+        {
+            "batch": batch,
+            "emails": [{"email": email, "fingerprint": snapshot_fingerprint(email)} for email in emails],
+            "total_emails": len(emails),
+        },
+    )
+
+
+@login_required
+def communication_edit_email(request, pk):
+    email = get_object_or_404(OutgoingEmail.objects.select_related("distribution", "preparation_batch"), pk=pk)
+    if email.status in OutgoingEmail.LOCKED_STATUSES:
+        messages.error(request, "Подтвержденный снимок письма нельзя изменить.")
+        return redirect("communication_preview_batch", batch_id=email.preparation_batch_id)
+    if not request.user.is_staff and not request.user.is_superuser and email.created_by_id != request.user.id:
+        raise PermissionDenied("Нет доступа к этому черновику.")
+    form = OutgoingEmailEditForm(request.POST or None, instance=email)
+    if request.method == "POST" and form.is_valid():
+        email = form.save(commit=False)
+        if email.status == OutgoingEmail.Status.PREVIEWED:
+            email.status = OutgoingEmail.Status.DRAFT
+            email.previewed_at = None
+        email.html_body_snapshot = sanitize_html(email.html_body_snapshot)
+        email.save()
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.EMAIL_DRAFT_CREATED,
+            title="Изменен индивидуальный текст письма",
+            distribution=email.distribution,
+            metadata={"email_id": email.pk, "batch_id": email.preparation_batch_id},
+        )
+        messages.success(request, "Черновик изменен. Перед подтверждением откройте свежий предпросмотр.")
+        return redirect("communication_preview_batch", batch_id=email.preparation_batch_id)
+    return render(request, "updates/communication_edit_email.html", {"form": form, "email": email})
+
+
+@login_required
+@require_POST
+def communication_confirm_batch(request, batch_id):
+    batch = get_object_or_404(EmailPreparationBatch, pk=batch_id)
+    emails = batch.emails.select_related("distribution")
+    confirmed = 0
+    for email in emails:
+        posted_fingerprint = request.POST.get(f"fingerprint_{email.pk}", "")
+        if email.status != OutgoingEmail.Status.PREVIEWED:
+            log_user_action(
+                actor=request.user,
+                action_type=UserActionLog.ActionType.EMAIL_FAILED,
+                title="Подтверждение письма заблокировано",
+                distribution=email.distribution,
+                description="Письмо не было в статусе предпросмотра.",
+                metadata={"email_id": email.pk, "batch_id": batch.pk},
+            )
+            messages.error(request, "Есть письма без свежего предпросмотра. Откройте предпросмотр заново.")
+            return redirect("communication_preview_batch", batch_id=batch.pk)
+        if not posted_fingerprint or posted_fingerprint != snapshot_fingerprint(email):
+            log_user_action(
+                actor=request.user,
+                action_type=UserActionLog.ActionType.EMAIL_FAILED,
+                title="Подтверждение письма заблокировано",
+                distribution=email.distribution,
+                description="Предпросмотр устарел.",
+                metadata={"email_id": email.pk, "batch_id": batch.pk},
+            )
+            messages.error(request, "Предпросмотр устарел. Проверьте письма заново.")
+            return redirect("communication_preview_batch", batch_id=batch.pk)
+    for email in emails:
+        email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=request.user)
+        confirmed += 1
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.EMAIL_CONFIRMED,
+            title="Письмо подтверждено",
+            distribution=email.distribution,
+            metadata={"email_id": email.pk, "batch_id": batch.pk},
+        )
+    messages.success(request, f"Подтверждено писем: {confirmed}. В очередь они пока не ставятся.")
+    return redirect("communication_preview_batch", batch_id=batch.pk)
+
+
+@login_required
+@require_POST
+def communication_cancel_email(request, pk):
+    email = get_object_or_404(OutgoingEmail.objects.select_related("distribution", "preparation_batch"), pk=pk)
+    if email.status in {OutgoingEmail.Status.DELIVERED, OutgoingEmail.Status.SUBMITTED}:
+        return HttpResponseBadRequest("Нельзя отменить письмо после передачи SMTP.")
+    if email.status != OutgoingEmail.Status.CANCELLED:
+        email.transition_to(OutgoingEmail.Status.CANCELLED, actor=request.user)
+    log_user_action(
+        actor=request.user,
+        action_type=UserActionLog.ActionType.EMAIL_FAILED,
+        title="Письмо отменено",
+        distribution=email.distribution,
+        metadata={"email_id": email.pk, "batch_id": email.preparation_batch_id},
+    )
+    messages.success(request, "Письмо исключено из подготовки.")
+    return redirect("communication_preview_batch", batch_id=email.preparation_batch_id)
 
 
 @login_required

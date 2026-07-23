@@ -318,6 +318,7 @@ class EmailTemplate(TimeStampedModel):
     html_body = models.TextField("HTML текст")
     text_body = models.TextField("текст")
     is_active = models.BooleanField("активен", default=True)
+    staff_only = models.BooleanField("только для администраторов", default=False)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
 
     class Meta:

@@ -96,7 +96,10 @@
                                 </form>
                             {% endif %}
                         </td>
-                        <td class="client-cell"><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
+                        <td class="client-cell">
+                            <a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a>
+                            <a class="cell-note" href="{% url 'communication_prepare' %}?distribution={{ row.distribution.pk }}">Подготовить письмо</a>
+                        </td>
                         <td class="nowrap">
                             {% if row.distribution.distr_no %}
                                 <a class="crm-link" href="https://crm.baltikon.lv/?query=&product={{ row.distribution.distr_no }}" target="_blank" rel="noopener">{{ row.distribution.distr_no }}</a>
@@ -165,7 +168,10 @@
                 </tr>
                 {% for row in dashboard.irregular_rows|slice:":10" %}
                     <tr>
-                        <td class="client-cell"><a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a></td>
+                        <td class="client-cell">
+                            <a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a>
+                            <a class="cell-note" href="{% url 'communication_prepare' %}?distribution={{ row.distribution.pk }}">Подготовить письмо</a>
+                        </td>
                         <td class="nowrap">
                             {% if row.distribution.distr_no %}
                                 <a class="crm-link" href="https://crm.baltikon.lv/?query=&product={{ row.distribution.distr_no }}" target="_blank" rel="noopener">{{ row.distribution.distr_no }}</a>

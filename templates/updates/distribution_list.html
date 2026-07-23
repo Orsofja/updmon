@@ -98,6 +98,10 @@
         <span class="desktop-label">Экспортировать текущую выборку XLSX ({{ total_found }})</span>
         <span class="mobile-label">Экспорт XLSX · {{ total_found }}</span>
     </a>
+    <form id="communication-selection-form" method="post" action="{% url 'communication_prepare' %}">
+        {% csrf_token %}
+        <button class="button secondary" type="submit">Подготовить письма</button>
+    </form>
 </div>
 
 <div class="email-copy-toolbar" data-email-copy-toolbar>
@@ -113,6 +117,7 @@
     <table class="compact-table distribution-table">
         <thead>
             <tr>
+                <th class="col-short">Письмо</th>
                 <th class="col-status"><a class="sort-link" href="{% sort_url request 'status' %}">Статус <span class="sort-indicator">{% sort_indicator request 'status' %}</span></a></th>
                 <th class="col-client"><a class="sort-link" href="{% sort_url request 'client' %}">Клиент <span class="sort-indicator">{% sort_indicator request 'client' %}</span></a></th>
                 <th class="col-distr"><a class="sort-link" href="{% sort_url request 'distr' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' %}</span></a></th>
@@ -135,6 +140,7 @@
         <tbody>
             {% for row in page.object_list %}
                 <tr>
+                    <td class="nowrap"><input type="checkbox" name="distribution_ids" value="{{ row.distribution.pk }}" form="communication-selection-form" aria-label="Выбрать клиента для подготовки письма"></td>
                     <td class="nowrap">
                         {% if row.display_status.can_clear_acknowledgement %}
                             <form class="status-action-form" method="post" action="{% url 'clear_distribution_warning' row.distribution.pk %}" onsubmit="return confirm('Вернуть обычный статус?');">
