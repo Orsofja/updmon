@@ -7,11 +7,24 @@ from .models import (
     ClientPresenceHistory,
     CuratorAccount,
     DistributionStatusSnapshot,
+    EmailChannel,
+    EmailDeliveryEvent,
+    EmailPreparationBatch,
+    EmailSendAttempt,
+    EmailTemplate,
+    EmailTemplateVersion,
     ImportBatch,
     ImportIssue,
+    OutgoingEmail,
+    OutgoingEmailAttachment,
+    OutgoingEmailRecipient,
     StatusSnapshot,
     StatusThreshold,
     UpdateEvent,
+    UpdateDigest,
+    UpdateDigestVersion,
+    UpdatePackage,
+    UpdatePackageFile,
     UserActionLog,
     XmlImport,
 )
@@ -57,6 +70,93 @@ class UpdateEventAdmin(admin.ModelAdmin):
     list_display = ("distr_no", "event_date", "event_time", "kind", "docs", "complect")
     list_filter = ("kind",)
     search_fields = ("distr_no", "complect")
+
+
+@admin.register(EmailChannel)
+class EmailChannelAdmin(admin.ModelAdmin):
+    list_display = ("name", "channel_type", "env_prefix", "is_active", "from_email", "reply_to_email")
+    list_filter = ("channel_type", "is_active")
+    search_fields = ("name", "env_prefix", "from_email", "reply_to_email")
+
+
+@admin.register(EmailTemplate)
+class EmailTemplateAdmin(admin.ModelAdmin):
+    list_display = ("name", "kind", "is_active", "updated_at")
+    list_filter = ("kind", "is_active")
+    search_fields = ("name", "subject")
+
+
+@admin.register(EmailTemplateVersion)
+class EmailTemplateVersionAdmin(admin.ModelAdmin):
+    list_display = ("template", "version_number", "subject", "created_at")
+    list_filter = ("template__kind",)
+    search_fields = ("template__name", "subject")
+
+
+@admin.register(UpdateDigest)
+class UpdateDigestAdmin(admin.ModelAdmin):
+    list_display = ("title", "update_period", "status", "updated_at")
+    list_filter = ("status",)
+    search_fields = ("title", "update_period")
+
+
+@admin.register(UpdateDigestVersion)
+class UpdateDigestVersionAdmin(admin.ModelAdmin):
+    list_display = ("digest", "version_number", "title", "created_at")
+    search_fields = ("digest__title", "title", "update_period")
+
+
+@admin.register(UpdatePackage)
+class UpdatePackageAdmin(admin.ModelAdmin):
+    list_display = ("title", "version_number", "valid_from", "status", "zip_filename", "zip_size")
+    list_filter = ("status", "valid_from")
+    search_fields = ("title", "zip_filename", "zip_sha256")
+
+
+@admin.register(UpdatePackageFile)
+class UpdatePackageFileAdmin(admin.ModelAdmin):
+    list_display = ("package", "file_index", "original_filename", "size", "mime_type")
+    search_fields = ("package__title", "original_filename", "sha256")
+
+
+class OutgoingEmailRecipientInline(admin.StackedInline):
+    model = OutgoingEmailRecipient
+    extra = 0
+    max_num = 1
+
+
+class OutgoingEmailAttachmentInline(admin.StackedInline):
+    model = OutgoingEmailAttachment
+    extra = 0
+    max_num = 1
+
+
+@admin.register(OutgoingEmail)
+class OutgoingEmailAdmin(admin.ModelAdmin):
+    list_display = ("recipient_email", "distribution", "status", "created_by", "created_at", "queued_at", "submitted_at")
+    list_filter = ("status", "channel")
+    search_fields = ("recipient_email", "distribution__distr_no", "distribution__client_title", "subject_snapshot")
+    readonly_fields = ("idempotency_key", "previewed_at", "confirmed_at", "queued_at", "submitted_at")
+    inlines = [OutgoingEmailRecipientInline, OutgoingEmailAttachmentInline]
+
+
+@admin.register(EmailPreparationBatch)
+class EmailPreparationBatchAdmin(admin.ModelAdmin):
+    list_display = ("id", "created_by", "created_at", "note")
+    search_fields = ("note", "created_by__username")
+
+
+@admin.register(EmailSendAttempt)
+class EmailSendAttemptAdmin(admin.ModelAdmin):
+    list_display = ("email", "attempt_number", "status_before", "status_after", "created_at")
+    search_fields = ("email__recipient_email", "smtp_message_id", "sanitized_error")
+
+
+@admin.register(EmailDeliveryEvent)
+class EmailDeliveryEventAdmin(admin.ModelAdmin):
+    list_display = ("email", "event_type", "provider_event_id", "occurred_at")
+    list_filter = ("event_type",)
+    search_fields = ("email__recipient_email", "provider_event_id")
 
 
 admin.site.register(ClientPresenceHistory)

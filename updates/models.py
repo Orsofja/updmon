@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from uuid import uuid4
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
@@ -166,6 +168,10 @@ class CuratorAccount(TimeStampedModel):
     code = models.CharField("код куратора", max_length=32, unique=True)
     display_name = models.CharField("имя куратора", max_length=64)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="curator_accounts", on_delete=models.SET_NULL)
+    work_email = models.EmailField("рабочий e-mail", blank=True)
+    work_phone = models.CharField("рабочий телефон", max_length=64, blank=True)
+    position = models.CharField("должность", max_length=128, blank=True)
+    email_signature = models.TextField("подпись для писем", blank=True)
 
     class Meta:
         verbose_name = "учетка куратора"
@@ -226,6 +232,16 @@ class UserActionLog(TimeStampedModel):
         USER_CREATED = "user_created", "Создан пользователь"
         USER_PASSWORD_CHANGED = "user_password_changed", "Изменен пароль пользователя"
         CURATOR_LINKED = "curator_linked", "Куратор привязан к пользователю"
+        EMAIL_DRAFT_CREATED = "email_draft_created", "Подготовлен черновик письма"
+        EMAIL_PREVIEWED = "email_previewed", "Письмо просмотрено"
+        EMAIL_CONFIRMED = "email_confirmed", "Письмо подтверждено"
+        EMAIL_QUEUED = "email_queued", "Письмо поставлено в очередь"
+        EMAIL_SUBMITTED = "email_submitted", "Письмо передано SMTP"
+        EMAIL_FAILED = "email_failed", "Ошибка письма"
+        TEMPLATE_CHANGED = "template_changed", "Изменен шаблон письма"
+        CHANNEL_CHANGED = "channel_changed", "Изменен канал отправки"
+        PACKAGE_CHANGED = "package_changed", "Изменен комплект пополнения"
+        DIGEST_CHANGED = "digest_changed", "Изменен обзор обновления"
 
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="action_logs", on_delete=models.SET_NULL)
     distribution = models.ForeignKey(ClientDistribution, null=True, blank=True, related_name="action_logs", on_delete=models.SET_NULL)
@@ -249,6 +265,450 @@ class UserActionLog(TimeStampedModel):
     def __str__(self) -> str:
         actor = self.actor.username if self.actor else "system"
         return f"{self.created_at:%Y-%m-%d %H:%M} {actor}: {self.title}"
+
+
+class EmailChannel(TimeStampedModel):
+    class ChannelType(models.TextChoices):
+        SMTP = "smtp", "SMTP"
+
+    name = models.CharField("название", max_length=128, unique=True)
+    channel_type = models.CharField("тип канала", max_length=16, choices=ChannelType.choices, default=ChannelType.SMTP)
+    env_prefix = models.CharField("префикс .env", max_length=64, unique=True)
+    is_active = models.BooleanField("активен", default=False)
+    from_name = models.CharField("From name", max_length=128, blank=True)
+    from_email = models.EmailField("From e-mail", blank=True)
+    reply_to_email = models.EmailField("Reply-To", blank=True)
+    description = models.TextField("описание", blank=True)
+
+    class Meta:
+        verbose_name = "канал отправки"
+        verbose_name_plural = "каналы отправки"
+        permissions = [
+            ("manage_email_channels", "Can manage email channels"),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+    def clean(self) -> None:
+        super().clean()
+        if any(token in self.env_prefix.lower() for token in ["password", "secret", "token"]):
+            raise ValidationError({"env_prefix": "Префикс не должен содержать название секрета."})
+
+    @property
+    def env_keys(self) -> dict[str, str]:
+        prefix = self.env_prefix.upper()
+        return {
+            "host": f"{prefix}_SMTP_HOST",
+            "port": f"{prefix}_SMTP_PORT",
+            "username": f"{prefix}_SMTP_USERNAME",
+            "secret": f"{prefix}_SMTP_PASSWORD",
+        }
+
+
+class EmailTemplate(TimeStampedModel):
+    class TemplateKind(models.TextChoices):
+        SOFT_REMINDER = "soft_reminder", "Мягкое напоминание"
+        FIRM_REMINDER = "firm_reminder", "Настойчивое напоминание"
+        MANUAL_UPDATE = "manual_update", "Ручное пополнение"
+
+    name = models.CharField("название", max_length=128)
+    kind = models.CharField("тип", max_length=32, choices=TemplateKind.choices)
+    subject = models.CharField("тема", max_length=255)
+    html_body = models.TextField("HTML текст")
+    text_body = models.TextField("текст")
+    is_active = models.BooleanField("активен", default=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+
+    class Meta:
+        verbose_name = "шаблон письма"
+        verbose_name_plural = "шаблоны писем"
+        permissions = [
+            ("manage_email_templates", "Can manage email templates"),
+        ]
+        indexes = [
+            models.Index(fields=["kind", "is_active"], name="upd_tmpl_kind_active_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+    def create_version(self, *, created_by=None) -> "EmailTemplateVersion":
+        latest = self.versions.order_by("-version_number").first()
+        version_number = 1 if latest is None else latest.version_number + 1
+        return EmailTemplateVersion.objects.create(
+            template=self,
+            version_number=version_number,
+            subject=self.subject,
+            html_body=self.html_body,
+            text_body=self.text_body,
+            created_by=created_by,
+        )
+
+
+class EmailTemplateVersion(TimeStampedModel):
+    template = models.ForeignKey(EmailTemplate, related_name="versions", on_delete=models.CASCADE)
+    version_number = models.PositiveIntegerField("версия")
+    subject = models.CharField("тема", max_length=255)
+    html_body = models.TextField("HTML текст")
+    text_body = models.TextField("текст")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+
+    class Meta:
+        verbose_name = "версия шаблона"
+        verbose_name_plural = "версии шаблонов"
+        ordering = ["template", "-version_number"]
+        constraints = [
+            models.UniqueConstraint(fields=["template", "version_number"], name="uniq_email_template_version"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.template} v{self.version_number}"
+
+
+class UpdateDigest(TimeStampedModel):
+    class DigestStatus(models.TextChoices):
+        DRAFT = "draft", "Черновик"
+        ACTIVE = "active", "Активен"
+        ARCHIVED = "archived", "Архив"
+
+    title = models.CharField("заголовок", max_length=255)
+    update_period = models.CharField("период", max_length=128, blank=True)
+    html_body = models.TextField("HTML обзор")
+    text_body = models.TextField("текстовый обзор")
+    status = models.CharField("статус", max_length=16, choices=DigestStatus.choices, default=DigestStatus.DRAFT)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+
+    class Meta:
+        verbose_name = "обзор обновления"
+        verbose_name_plural = "обзоры обновлений"
+        permissions = [
+            ("manage_update_digests", "Can manage update digests"),
+        ]
+
+    def __str__(self) -> str:
+        return self.title
+
+    def create_version(self, *, created_by=None) -> "UpdateDigestVersion":
+        latest = self.versions.order_by("-version_number").first()
+        version_number = 1 if latest is None else latest.version_number + 1
+        return UpdateDigestVersion.objects.create(
+            digest=self,
+            version_number=version_number,
+            title=self.title,
+            update_period=self.update_period,
+            html_body=self.html_body,
+            text_body=self.text_body,
+            created_by=created_by,
+        )
+
+
+class UpdateDigestVersion(TimeStampedModel):
+    digest = models.ForeignKey(UpdateDigest, related_name="versions", on_delete=models.CASCADE)
+    version_number = models.PositiveIntegerField("версия")
+    title = models.CharField("заголовок", max_length=255)
+    update_period = models.CharField("период", max_length=128, blank=True)
+    html_body = models.TextField("HTML обзор")
+    text_body = models.TextField("текстовый обзор")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+
+    class Meta:
+        verbose_name = "версия обзора"
+        verbose_name_plural = "версии обзоров"
+        ordering = ["digest", "-version_number"]
+        constraints = [
+            models.UniqueConstraint(fields=["digest", "version_number"], name="uniq_update_digest_version"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.title} v{self.version_number}"
+
+
+class UpdatePackage(TimeStampedModel):
+    class PackageStatus(models.TextChoices):
+        DRAFT = "draft", "Черновик"
+        ACTIVE = "active", "Активен"
+        ARCHIVED = "archived", "Архив"
+
+    title = models.CharField("название", max_length=255)
+    version_number = models.PositiveIntegerField("версия", default=1)
+    valid_from = models.DateField("дата комплекта")
+    status = models.CharField("статус", max_length=16, choices=PackageStatus.choices, default=PackageStatus.DRAFT)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+    zip_filename = models.CharField("имя ZIP", max_length=255, blank=True)
+    zip_size = models.PositiveBigIntegerField("размер ZIP", null=True, blank=True)
+    zip_sha256 = models.CharField("SHA-256 ZIP", max_length=64, blank=True)
+
+    class Meta:
+        verbose_name = "комплект пополнения"
+        verbose_name_plural = "комплекты пополнения"
+        permissions = [
+            ("manage_update_packages", "Can manage update packages"),
+        ]
+
+    def __str__(self) -> str:
+        return self.title
+
+    def age_days(self, on_date=None) -> int:
+        on_date = on_date or timezone.localdate()
+        return (on_date - self.valid_from).days
+
+    def sendability(self, on_date=None) -> str:
+        age = self.age_days(on_date)
+        days_left = 89 - age
+        if age < 0:
+            return "future"
+        if age >= 90:
+            return "blocked"
+        if days_left < 7:
+            return "admin_confirmation_required"
+        return "normal"
+
+
+class UpdatePackageFile(TimeStampedModel):
+    package = models.ForeignKey(UpdatePackage, related_name="files", on_delete=models.CASCADE)
+    file_index = models.PositiveSmallIntegerField("номер файла")
+    original_filename = models.CharField("имя файла", max_length=255)
+    storage_path = models.CharField("приватный путь", max_length=512, blank=True)
+    size = models.PositiveBigIntegerField("размер", default=0)
+    sha256 = models.CharField("SHA-256", max_length=64, blank=True)
+    mime_type = models.CharField("MIME type", max_length=128, blank=True)
+
+    class Meta:
+        verbose_name = "файл комплекта"
+        verbose_name_plural = "файлы комплекта"
+        ordering = ["package", "file_index"]
+        constraints = [
+            models.UniqueConstraint(fields=["package", "file_index"], name="uniq_update_package_file_index"),
+            models.CheckConstraint(check=models.Q(file_index__gte=1) & models.Q(file_index__lte=4), name="chk_update_package_file_index_1_4"),
+        ]
+
+    def __str__(self) -> str:
+        return self.original_filename
+
+
+class EmailPreparationBatch(TimeStampedModel):
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+    note = models.CharField("примечание", max_length=255, blank=True)
+
+    class Meta:
+        verbose_name = "подготовка писем"
+        verbose_name_plural = "подготовки писем"
+
+    def __str__(self) -> str:
+        return f"Email batch {self.pk or 'new'}"
+
+
+class OutgoingEmail(TimeStampedModel):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Черновик"
+        PREVIEWED = "previewed", "Просмотрено"
+        CONFIRMED = "confirmed", "Подтверждено"
+        QUEUED = "queued", "В очереди"
+        SENDING = "sending", "Отправляется"
+        SUBMITTED = "submitted", "Передано SMTP"
+        DELIVERED = "delivered", "Доставлено"
+        TEMPORARY_FAILED = "temporary_failed", "Временная ошибка"
+        PERMANENT_FAILED = "permanent_failed", "Постоянная ошибка"
+        CANCELLED = "cancelled", "Отменено"
+        SUPPRESSED = "suppressed", "Заблокировано"
+
+    SNAPSHOT_FIELDS = {
+        "recipient_email",
+        "subject_snapshot",
+        "html_body_snapshot",
+        "text_body_snapshot",
+        "from_name_snapshot",
+        "from_email_snapshot",
+        "reply_to_email_snapshot",
+        "curator_display_name_snapshot",
+        "curator_work_email_snapshot",
+        "curator_work_phone_snapshot",
+        "curator_position_snapshot",
+        "curator_signature_snapshot",
+        "template_version_id",
+        "digest_version_id",
+        "channel_id",
+        "package_id",
+    }
+    LOCKED_STATUSES = {
+        Status.CONFIRMED,
+        Status.QUEUED,
+        Status.SENDING,
+        Status.SUBMITTED,
+        Status.DELIVERED,
+        Status.TEMPORARY_FAILED,
+        Status.PERMANENT_FAILED,
+        Status.CANCELLED,
+        Status.SUPPRESSED,
+    }
+
+    preparation_batch = models.ForeignKey(EmailPreparationBatch, null=True, blank=True, related_name="emails", on_delete=models.CASCADE)
+    distribution = models.ForeignKey(ClientDistribution, related_name="outgoing_emails", on_delete=models.PROTECT)
+    idempotency_key = models.UUIDField("idempotency key", default=uuid4, unique=True, editable=False)
+    recipient_email = models.EmailField("получатель")
+    status = models.CharField("статус", max_length=32, choices=Status.choices, default=Status.DRAFT)
+    template_version = models.ForeignKey(EmailTemplateVersion, null=True, blank=True, related_name="emails", on_delete=models.PROTECT)
+    digest_version = models.ForeignKey(UpdateDigestVersion, null=True, blank=True, related_name="emails", on_delete=models.PROTECT)
+    channel = models.ForeignKey(EmailChannel, null=True, blank=True, related_name="emails", on_delete=models.PROTECT)
+    package = models.ForeignKey(UpdatePackage, null=True, blank=True, related_name="emails", on_delete=models.PROTECT)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="prepared_emails", on_delete=models.SET_NULL)
+    confirmed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+    subject_snapshot = models.CharField("тема", max_length=255)
+    html_body_snapshot = models.TextField("HTML снимок")
+    text_body_snapshot = models.TextField("текстовый снимок")
+    from_name_snapshot = models.CharField("From name", max_length=128)
+    from_email_snapshot = models.EmailField("From e-mail")
+    reply_to_email_snapshot = models.EmailField("Reply-To")
+    curator_display_name_snapshot = models.CharField("куратор", max_length=128, blank=True)
+    curator_work_email_snapshot = models.EmailField("e-mail куратора", blank=True)
+    curator_work_phone_snapshot = models.CharField("телефон куратора", max_length=64, blank=True)
+    curator_position_snapshot = models.CharField("должность куратора", max_length=128, blank=True)
+    curator_signature_snapshot = models.TextField("подпись", blank=True)
+    previewed_at = models.DateTimeField("просмотрено", null=True, blank=True)
+    confirmed_at = models.DateTimeField("подтверждено", null=True, blank=True)
+    queued_at = models.DateTimeField("поставлено в очередь", null=True, blank=True)
+    submitted_at = models.DateTimeField("передано SMTP", null=True, blank=True)
+    last_error = models.TextField("последняя ошибка", blank=True)
+
+    class Meta:
+        verbose_name = "исходящее письмо"
+        verbose_name_plural = "исходящие письма"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["preparation_batch", "recipient_email"], name="uniq_email_recipient_in_batch"),
+        ]
+        indexes = [
+            models.Index(fields=["status", "created_at"], name="upd_email_status_created_idx"),
+            models.Index(fields=["recipient_email"], name="upd_email_recipient_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.recipient_email} {self.get_status_display()}"
+
+    def clean(self) -> None:
+        super().clean()
+        self.recipient_email = (self.recipient_email or "").strip().lower()
+        if self.pk:
+            old = type(self).objects.get(pk=self.pk)
+            self._validate_transition(old.status, self.status)
+            if old.status in self.LOCKED_STATUSES:
+                changed = [
+                    field
+                    for field in self.SNAPSHOT_FIELDS
+                    if getattr(old, field) != getattr(self, field)
+                ]
+                if changed:
+                    raise ValidationError("После подтверждения снимок письма неизменяем. Создайте новое подтверждение.")
+        elif self.status != self.Status.DRAFT:
+            raise ValidationError("Новое письмо должно создаваться в статусе черновика.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def _validate_transition(self, old_status: str, new_status: str) -> None:
+        if old_status == new_status:
+            return
+        from .email_workflow import validate_email_status_transition
+
+        validate_email_status_transition(old_status, new_status)
+
+    def transition_to(self, new_status: str, *, actor=None) -> None:
+        now = timezone.now()
+        if new_status == self.Status.PREVIEWED:
+            self.previewed_at = now
+        elif new_status == self.Status.CONFIRMED:
+            self.confirmed_at = now
+            self.confirmed_by = actor
+        elif new_status == self.Status.QUEUED:
+            self.queued_at = now
+        elif new_status == self.Status.SUBMITTED:
+            self.submitted_at = now
+        self.status = new_status
+        self.save()
+
+
+class OutgoingEmailRecipient(TimeStampedModel):
+    class RecipientType(models.TextChoices):
+        TO = "to", "To"
+
+    email = models.OneToOneField(OutgoingEmail, related_name="recipient", on_delete=models.CASCADE)
+    recipient_type = models.CharField("тип", max_length=8, choices=RecipientType.choices, default=RecipientType.TO)
+    address = models.EmailField("адрес")
+
+    class Meta:
+        verbose_name = "получатель письма"
+        verbose_name_plural = "получатели писем"
+
+    def clean(self) -> None:
+        super().clean()
+        self.address = (self.address or "").strip().lower()
+        if self.email_id and self.address != self.email.recipient_email:
+            raise ValidationError({"address": "Адрес получателя должен совпадать со снимком письма."})
+
+    def save(self, *args, **kwargs):
+        self.address = (self.address or "").strip().lower()
+        self.clean()
+        return super().save(*args, **kwargs)
+
+
+class EmailSendAttempt(TimeStampedModel):
+    email = models.ForeignKey(OutgoingEmail, related_name="send_attempts", on_delete=models.CASCADE)
+    attempt_number = models.PositiveIntegerField("попытка")
+    status_before = models.CharField("статус до", max_length=32)
+    status_after = models.CharField("статус после", max_length=32)
+    smtp_message_id = models.CharField("SMTP message id", max_length=255, blank=True)
+    sanitized_error = models.TextField("очищенная ошибка", blank=True)
+
+    class Meta:
+        verbose_name = "попытка отправки"
+        verbose_name_plural = "попытки отправки"
+        ordering = ["email", "attempt_number"]
+        constraints = [
+            models.UniqueConstraint(fields=["email", "attempt_number"], name="uniq_email_send_attempt_number"),
+        ]
+
+
+class EmailDeliveryEvent(TimeStampedModel):
+    class EventType(models.TextChoices):
+        SUBMITTED = "submitted", "Передано SMTP"
+        DELIVERED = "delivered", "Доставлено"
+        BOUNCED = "bounced", "Возврат"
+        BLOCKED = "blocked", "Заблокировано"
+        SPAM = "spam", "Spam"
+        OPENED = "opened", "Открыто"
+        CLICKED = "clicked", "Клик"
+
+    email = models.ForeignKey(OutgoingEmail, related_name="delivery_events", on_delete=models.CASCADE)
+    event_type = models.CharField("событие", max_length=32, choices=EventType.choices)
+    provider_event_id = models.CharField("provider event id", max_length=255, blank=True)
+    occurred_at = models.DateTimeField("время события", default=timezone.now)
+    payload = models.JSONField("payload", default=dict, blank=True)
+
+    class Meta:
+        verbose_name = "событие доставки"
+        verbose_name_plural = "события доставки"
+        ordering = ["-occurred_at"]
+        indexes = [
+            models.Index(fields=["event_type", "occurred_at"], name="upd_delivery_event_idx"),
+        ]
+
+
+class OutgoingEmailAttachment(TimeStampedModel):
+    email = models.OneToOneField(OutgoingEmail, related_name="attachment_snapshot", on_delete=models.CASCADE)
+    package = models.ForeignKey(UpdatePackage, related_name="email_attachments", on_delete=models.PROTECT)
+    filename = models.CharField("имя ZIP", max_length=255)
+    size = models.PositiveBigIntegerField("размер", default=0)
+    sha256 = models.CharField("SHA-256", max_length=64)
+    mime_type = models.CharField("MIME type", max_length=128, default="application/zip")
+    generated_at = models.DateTimeField("сформирован", default=timezone.now)
+    package_version = models.PositiveIntegerField("версия комплекта")
+    package_valid_from = models.DateField("дата комплекта")
+
+    class Meta:
+        verbose_name = "снимок вложения"
+        verbose_name_plural = "снимки вложений"
 
 
 class XmlImport(TimeStampedModel):
