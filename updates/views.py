@@ -1007,7 +1007,7 @@ def communication_email_queryset_for_user(user):
         "channel",
         "template_version__template",
         "package",
-    ).prefetch_related("send_attempts")
+    ).prefetch_related("send_attempts", "delivery_events")
     if user.is_staff or user.is_superuser:
         return queryset
     curator = CuratorAccount.objects.filter(user=user).first()

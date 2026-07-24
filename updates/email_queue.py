@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import smtplib
 import socket
@@ -17,6 +18,7 @@ from django.db.models import Max
 from django.utils import timezone
 
 from .action_log import log_user_action
+from .email_delivery import is_email_suppressed
 from .email_preparation import ensure_user_can_access_distribution, snapshot_fingerprint
 from .models import EmailSendAttempt, OutgoingEmail, UserActionLog
 from .update_packages import is_within_mb_limit, sha256_file
@@ -162,6 +164,8 @@ def validate_queueable_email(email: OutgoingEmail, *, actor=None) -> None:
     if email.status not in QUEUEABLE_STATUSES:
         raise MailQueueError("В тестовую очередь можно поставить только подтвержденное письмо.")
     validate_email(email.recipient_email)
+    if is_email_suppressed(email.recipient_email):
+        raise MailQueueError("Адрес получателя заблокирован после события доставки.")
     if not email.channel_id or not email.channel.is_active:
         raise MailQueueError("Канал письма не активен.")
     if backend_mode() == "smtp":
@@ -247,6 +251,7 @@ def build_mime_message(email: OutgoingEmail) -> bytes:
     message["Reply-To"] = email.reply_to_email_snapshot
     message["To"] = email.recipient_email
     message["Subject"] = email.subject_snapshot
+    message["X-Mailin-custom"] = json.dumps({"correlation_token": email.correlation_token}, separators=(",", ":"))
     message.set_content(email.text_body_snapshot or "", charset="utf-8")
     message.add_alternative(email.html_body_snapshot or "", subtype="html", charset="utf-8")
     if email.package_id:

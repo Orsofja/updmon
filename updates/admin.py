@@ -11,6 +11,7 @@ from .models import (
     EmailDeliveryEvent,
     EmailPreparationBatch,
     EmailSendAttempt,
+    EmailSuppression,
     EmailTemplate,
     EmailTemplateVersion,
     ImportBatch,
@@ -134,10 +135,10 @@ class OutgoingEmailAttachmentInline(admin.StackedInline):
 
 @admin.register(OutgoingEmail)
 class OutgoingEmailAdmin(admin.ModelAdmin):
-    list_display = ("recipient_email", "distribution", "status", "created_by", "created_at", "queued_at", "submitted_at")
-    list_filter = ("status", "channel")
+    list_display = ("recipient_email", "distribution", "status", "delivery_status", "created_by", "created_at", "queued_at", "submitted_at", "delivery_updated_at")
+    list_filter = ("status", "delivery_status", "delivery_requires_review", "channel")
     search_fields = ("recipient_email", "distribution__distr_no", "distribution__client_title", "subject_snapshot")
-    readonly_fields = ("idempotency_key", "confirmed_fingerprint", "previewed_at", "confirmed_at", "queued_at", "submitted_at")
+    readonly_fields = ("idempotency_key", "correlation_token", "confirmed_fingerprint", "previewed_at", "confirmed_at", "queued_at", "submitted_at", "delivery_updated_at")
     inlines = [OutgoingEmailRecipientInline, OutgoingEmailAttachmentInline]
 
 
@@ -157,9 +158,18 @@ class EmailSendAttemptAdmin(admin.ModelAdmin):
 
 @admin.register(EmailDeliveryEvent)
 class EmailDeliveryEventAdmin(admin.ModelAdmin):
-    list_display = ("email", "event_type", "provider_event_id", "occurred_at")
-    list_filter = ("event_type",)
-    search_fields = ("email__recipient_email", "provider_event_id")
+    list_display = ("email", "event_type", "delivery_status", "match_status", "requires_review", "provider_event_id", "occurred_at", "received_at")
+    list_filter = ("event_type", "delivery_status", "match_status", "requires_review")
+    search_fields = ("email__recipient_email", "provider_event_id", "provider_message_id", "event_fingerprint", "reason")
+    readonly_fields = ("event_fingerprint", "correlation_token_hash", "received_at")
+
+
+@admin.register(EmailSuppression)
+class EmailSuppressionAdmin(admin.ModelAdmin):
+    list_display = ("recipient_email", "reason", "is_active", "created_at", "lifted_at")
+    list_filter = ("reason", "is_active")
+    search_fields = ("recipient_email", "details", "lift_reason")
+    readonly_fields = ("source_event", "created_at", "updated_at")
 
 
 admin.site.register(ClientPresenceHistory)

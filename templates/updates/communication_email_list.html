@@ -33,7 +33,9 @@
                 <th>Адрес</th>
                 <th>Шаблон</th>
                 <th>Автор</th>
-                <th>Статус</th>
+                <th>SMTP</th>
+                <th>Доставка</th>
+                <th>Последнее событие</th>
                 <th>Время</th>
                 <th>Попыток</th>
                 <th>Backend</th>
@@ -43,17 +45,19 @@
         </thead>
         <tbody>
             {% for email in page.object_list %}
-                {% with latest=email.latest_attempt %}
+                {% with latest=email.latest_attempt delivery=email.latest_delivery_event %}
                     <tr>
                         <td><a href="{% url 'distribution_detail' email.distribution.pk %}">{{ email.distribution.client_title|default:"Без названия" }}</a><br><span class="muted">{{ email.distribution.distr_no }}</span></td>
-                        <td>{{ email.recipient_email }}</td>
+                        <td>{{ email.masked_recipient_email }}</td>
                         <td>{{ email.template_version.template.name|default:"-" }}</td>
                         <td>{{ email.created_by.username|default:"-" }}</td>
                         <td><span class="badge">{{ email.user_status_label }}</span></td>
+                        <td><span class="badge">{{ email.delivery_status_label }}</span>{% if email.delivery_requires_review %}<br><span class="muted">Требует проверки</span>{% endif %}{% if email.is_recipient_suppressed %}<br><span class="muted">Адрес заблокирован</span>{% endif %}</td>
+                        <td>{% if delivery %}{{ delivery.occurred_at|date:"d.m.Y H:i" }}{% else %}-{% endif %}</td>
                         <td>{{ email.updated_at|date:"d.m.Y H:i" }}</td>
                         <td>{{ email.send_attempts.count }}</td>
                         <td>{% if latest %}{{ latest.backend }}{% else %}-{% endif %}</td>
-                        <td>{% if email.last_error %}{{ email.last_error }}{% else %}-{% endif %}</td>
+                        <td>{% if email.delivery_last_reason %}{{ email.delivery_last_reason }}{% elif email.last_error %}{{ email.last_error }}{% else %}-{% endif %}</td>
                         <td>
                             <div class="button-row">
                                 {% if email.status == "confirmed" and email.preparation_batch_id %}
@@ -87,7 +91,7 @@
                     </tr>
                 {% endwith %}
             {% empty %}
-                <tr><td colspan="10">Писем пока нет.</td></tr>
+                <tr><td colspan="12">Писем пока нет.</td></tr>
             {% endfor %}
         </tbody>
     </table>
@@ -95,7 +99,7 @@
 
 <div class="email-mobile-list">
     {% for email in page.object_list %}
-        {% with latest=email.latest_attempt %}
+                {% with latest=email.latest_attempt delivery=email.latest_delivery_event %}
             <article class="email-mobile-card">
                 <div class="email-mobile-head">
                     <div>
@@ -105,12 +109,14 @@
                     <span class="badge">{{ email.user_status_label }}</span>
                 </div>
                 <dl class="definition-list compact">
-                    <dt>Адрес</dt><dd>{{ email.recipient_email }}</dd>
+                    <dt>Адрес</dt><dd>{{ email.masked_recipient_email }}</dd>
+                    <dt>Доставка</dt><dd>{{ email.delivery_status_label }}{% if email.delivery_requires_review %}; требует проверки{% endif %}{% if email.is_recipient_suppressed %}; адрес заблокирован{% endif %}</dd>
+                    <dt>Последнее событие</dt><dd>{% if delivery %}{{ delivery.occurred_at|date:"d.m.Y H:i" }}{% else %}-{% endif %}</dd>
                     <dt>Шаблон</dt><dd>{{ email.template_version.template.name|default:"-" }}</dd>
                     <dt>Время</dt><dd>{{ email.updated_at|date:"d.m.Y H:i" }}</dd>
                     <dt>Попытки</dt><dd>{{ email.send_attempts.count }}</dd>
                     <dt>Backend</dt><dd>{% if latest %}{{ latest.backend }}{% else %}-{% endif %}</dd>
-                    <dt>Ошибка</dt><dd>{% if email.last_error %}{{ email.last_error }}{% else %}-{% endif %}</dd>
+                    <dt>Проблема</dt><dd>{% if email.delivery_last_reason %}{{ email.delivery_last_reason }}{% elif email.last_error %}{{ email.last_error }}{% else %}-{% endif %}</dd>
                 </dl>
                 <div class="button-row">
                     {% if email.status == "confirmed" and email.preparation_batch_id %}

@@ -19,6 +19,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from updates.email_preparation import parse_email_addresses, render_template_text, sanitize_html
+from updates.email_delivery import (
+    NormalizedDeliveryEvent,
+    is_email_suppressed,
+    lift_email_suppression,
+    process_brevo_delivery_event,
+    process_delivery_event,
+)
 from updates import email_queue
 from updates.email_queue import LOCMEM_OUTBOX, MailQueueError, build_mime_message, claim_next_queued_email, process_email, process_mail_queue_once, queue_confirmed_emails, retry_email
 from updates.email_workflow import validate_email_status_transition
@@ -26,8 +33,10 @@ from updates.models import (
     ClientDistribution,
     CuratorAccount,
     EmailChannel,
+    EmailDeliveryEvent,
     EmailPreparationBatch,
     EmailSendAttempt,
+    EmailSuppression,
     EmailTemplate,
     OutgoingEmail,
     OutgoingEmailRecipient,
@@ -1096,6 +1105,309 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         processed_again = process_mail_queue_once(worker_id="resumed-worker", limit=1)
         self.assertEqual(processed_again, 0)
         self.assertEqual(email.send_attempts.count(), 1)
+
+
+class DeliveryEventTests(TestCase):
+    def setUp(self):
+        self.curator_user = get_user_model().objects.create_user(username="inna-delivery", password="password")
+        self.admin_user = get_user_model().objects.create_user(username="admin-delivery", password="password", is_staff=True)
+        self.own = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Own Client",
+            curator_code="16",
+            curator_name="Inna",
+            email="client@example.com",
+        )
+        CuratorAccount.objects.update_or_create(code="16", defaults={"display_name": "Inna", "user": self.curator_user})
+        self.channel = EmailChannel.objects.create(
+            name="Delivery channel",
+            env_prefix="DELIVERY",
+            is_active=True,
+            from_name="Baltikons",
+            from_email="baltikon@baltikon.lv",
+            reply_to_email="baltikon@baltikon.lv",
+        )
+        template = EmailTemplate.objects.create(
+            name="Delivery template",
+            kind=EmailTemplate.TemplateKind.SOFT_REMINDER,
+            subject="Update for {{ client_name }}",
+            html_body="<p>Hello {{ client_name }}</p>",
+            text_body="Hello {{ client_name }}",
+        )
+        self.template_version = template.create_version(created_by=self.admin_user)
+        digest = UpdateDigest.objects.create(
+            title="Digest",
+            update_period="July",
+            html_body="<p>Digest</p>",
+            text_body="Digest",
+            status=UpdateDigest.DigestStatus.ACTIVE,
+        )
+        self.digest_version = digest.create_version(created_by=self.admin_user)
+
+    def make_draft(self):
+        from updates.email_preparation import create_email_draft
+
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        return create_email_draft(
+            distribution=self.own,
+            recipient_email="client@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.curator_user,
+            preparation_batch=batch,
+        )
+
+    def make_confirmed(self):
+        email = self.make_draft()
+        email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.curator_user)
+        email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.curator_user)
+        return email
+
+    def make_submitted_email(self):
+        email = self.make_confirmed()
+        email.transition_to(OutgoingEmail.Status.QUEUED, actor=self.curator_user)
+        email.transition_to(OutgoingEmail.Status.SENDING)
+        email.transition_to(OutgoingEmail.Status.SUBMITTED)
+        return email
+
+    def event(self, email, event_type, **kwargs):
+        return NormalizedDeliveryEvent(
+            provider="brevo",
+            event_type=event_type,
+            correlation_token=email.correlation_token if email else kwargs.pop("correlation_token", "unknown-token"),
+            occurred_at=kwargs.pop("occurred_at", timezone.now()),
+            provider_event_id=kwargs.pop("provider_event_id", f"{event_type}-event"),
+            provider_message_id=kwargs.pop("provider_message_id", "provider-message"),
+            reason=kwargs.pop("reason", "safe reason"),
+        )
+
+    def test_correlation_token_is_unique_opaque_and_immutable_after_confirmation(self):
+        first = self.make_confirmed()
+        second = self.make_confirmed()
+
+        self.assertNotEqual(first.correlation_token, second.correlation_token)
+        self.assertGreaterEqual(len(first.correlation_token), 32)
+        self.assertNotIn(first.recipient_email.split("@")[0], first.correlation_token)
+        self.assertNotIn(first.distribution.distr_no, first.correlation_token)
+        self.assertNotIn(str(first.distribution_id), first.correlation_token)
+
+        third = self.make_confirmed()
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OutgoingEmail.objects.filter(pk=third.pk).update(correlation_token=first.correlation_token)
+
+        with self.assertRaises(ValidationError):
+            first.correlation_token = "changed-token"
+            first.save()
+
+    def test_mime_contains_x_mailin_custom_without_personal_data(self):
+        email = self.make_confirmed()
+        mime = build_mime_message(email).decode("utf-8", errors="ignore")
+
+        self.assertIn("X-Mailin-custom:", mime)
+        self.assertIn(email.correlation_token, mime)
+        header = mime.split("X-Mailin-custom:", 1)[1].splitlines()[0]
+        self.assertNotIn(email.recipient_email, header)
+        self.assertNotIn(email.distribution.distr_no, header)
+        self.assertNotIn(str(email.distribution_id), header)
+        self.assertNotIn(email.distribution.client_title, header)
+
+    def test_supported_brevo_events_update_delivery_state(self):
+        expectations = {
+            "delivered": OutgoingEmail.DeliveryStatus.DELIVERED,
+            "soft_bounce": OutgoingEmail.DeliveryStatus.DELAYED,
+            "deferred": OutgoingEmail.DeliveryStatus.DELAYED,
+            "hard_bounce": OutgoingEmail.DeliveryStatus.HARD_BOUNCED,
+            "invalid_email": OutgoingEmail.DeliveryStatus.INVALID,
+            "blocked": OutgoingEmail.DeliveryStatus.BLOCKED,
+            "spam": OutgoingEmail.DeliveryStatus.COMPLAINED,
+            "error": OutgoingEmail.DeliveryStatus.DELAYED,
+        }
+        for event_type, status in expectations.items():
+            email = self.make_submitted_email()
+            event, created = process_delivery_event(self.event(email, event_type, provider_event_id=f"{event_type}-{email.pk}"))
+            email.refresh_from_db()
+
+            self.assertTrue(created)
+            self.assertEqual(event.delivery_status, status)
+            self.assertEqual(email.delivery_status, status)
+            self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
+
+    def test_repeated_event_is_idempotent(self):
+        email = self.make_submitted_email()
+        payload = self.event(email, "delivered", provider_event_id="same-event")
+
+        first, created_first = process_delivery_event(payload)
+        second, created_second = process_delivery_event(payload)
+
+        self.assertTrue(created_first)
+        self.assertFalse(created_second)
+        self.assertEqual(first.pk, second.pk)
+        self.assertEqual(EmailDeliveryEvent.objects.count(), 1)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                EmailDeliveryEvent.objects.create(
+                    email=email,
+                    event_type="delivered",
+                    delivery_status=OutgoingEmail.DeliveryStatus.DELIVERED,
+                    event_fingerprint=first.event_fingerprint,
+                    match_status=EmailDeliveryEvent.MatchStatus.MATCHED,
+                    occurred_at=timezone.now(),
+                )
+
+    def test_out_of_order_deferred_then_delivered_and_late_deferred(self):
+        email = self.make_submitted_email()
+        now = timezone.now()
+
+        process_delivery_event(self.event(email, "deferred", occurred_at=now, provider_event_id="deferred-1"))
+        email.refresh_from_db()
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.DELAYED)
+
+        process_delivery_event(self.event(email, "delivered", occurred_at=now + timedelta(minutes=5), provider_event_id="delivered-1"))
+        email.refresh_from_db()
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.DELIVERED)
+
+        process_delivery_event(self.event(email, "deferred", occurred_at=now + timedelta(minutes=1), provider_event_id="late-deferred"))
+        email.refresh_from_db()
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.DELIVERED)
+        self.assertEqual(email.delivery_events.count(), 3)
+
+    def test_conflicting_event_after_delivered_is_kept_for_review(self):
+        email = self.make_submitted_email()
+        process_delivery_event(self.event(email, "delivered", provider_event_id="delivered"))
+
+        conflict, created = process_delivery_event(self.event(email, "hard_bounce", provider_event_id="hard-after-delivered"))
+        email.refresh_from_db()
+
+        self.assertTrue(created)
+        self.assertTrue(conflict.requires_review)
+        self.assertTrue(email.delivery_requires_review)
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.DELIVERED)
+        self.assertEqual(email.delivery_events.count(), 2)
+
+    def test_unknown_token_is_stored_without_changing_any_email(self):
+        email = self.make_submitted_email()
+        event, created = process_delivery_event(
+            NormalizedDeliveryEvent(
+                provider="brevo",
+                event_type="delivered",
+                correlation_token="unknown-token",
+                occurred_at=timezone.now(),
+                provider_event_id="unknown",
+                provider_message_id="safe-provider-id",
+                reason=f"safe reason for {email.recipient_email} and {email.subject_snapshot}",
+            )
+        )
+        email.refresh_from_db()
+
+        self.assertTrue(created)
+        self.assertIsNone(event.email)
+        self.assertEqual(event.match_status, EmailDeliveryEvent.MatchStatus.UNMATCHED)
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.PENDING)
+
+    def test_suppression_for_hard_invalid_and_spam_but_not_blocked(self):
+        for event_type in ["hard_bounce", "invalid_email", "spam"]:
+            email = self.make_submitted_email()
+            process_delivery_event(self.event(email, event_type, provider_event_id=f"suppress-{event_type}-{email.pk}"))
+            self.assertTrue(EmailSuppression.objects.filter(recipient_email=email.recipient_email, is_active=True).exists())
+
+        EmailSuppression.objects.all().delete()
+        blocked = self.make_submitted_email()
+        process_delivery_event(self.event(blocked, "blocked", provider_event_id="blocked-no-suppression"))
+        self.assertFalse(EmailSuppression.objects.filter(recipient_email=blocked.recipient_email, is_active=True).exists())
+
+    def test_suppression_normalizes_email_case(self):
+        suppression = EmailSuppression.objects.create(recipient_email="CLIENT@Example.COM", reason=EmailSuppression.Reason.HARD_BOUNCE)
+        suppression.refresh_from_db()
+
+        self.assertEqual(suppression.recipient_email, "client@example.com")
+        self.assertTrue(is_email_suppressed("client@example.com"))
+        self.assertTrue(is_email_suppressed("CLIENT@example.COM"))
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_suppressed_address_cannot_be_queued(self):
+        email = self.make_confirmed()
+        EmailSuppression.objects.create(recipient_email=email.recipient_email, reason=EmailSuppression.Reason.HARD_BOUNCE)
+
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST="client@example.com",
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USERNAME=TEST_SMTP_USERNAME,
+        SMTP_PASSWORD=TEST_SMTP_PASSWORD_MARKER,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+    )
+    def test_suppressed_address_blocks_before_smtp_connection(self):
+        email = self.make_confirmed()
+        EmailSuppression.objects.create(recipient_email=email.recipient_email, reason=EmailSuppression.Reason.HARD_BOUNCE)
+        email.transition_to(OutgoingEmail.Status.QUEUED, actor=self.curator_user)
+        FakeSMTPClient.instances.clear()
+        email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
+        self.addCleanup(setattr, email_queue, "SMTP_CLIENT_FACTORY", None)
+
+        with self.assertRaises(MailQueueError):
+            process_email(email)
+
+        self.assertEqual(FakeSMTPClient.instances, [])
+
+    def test_lift_suppression_requires_permission_and_reason(self):
+        suppression = EmailSuppression.objects.create(recipient_email="blocked@example.com", reason=EmailSuppression.Reason.SPAM)
+
+        with self.assertRaises(PermissionDenied):
+            lift_email_suppression(suppression, actor=self.curator_user, reason="checked")
+        permission = Permission.objects.get(codename="lift_email_suppression")
+        self.admin_user.user_permissions.add(permission)
+        with self.assertRaises(ValidationError):
+            lift_email_suppression(suppression, actor=self.admin_user, reason="")
+
+        lift_email_suppression(suppression, actor=self.admin_user, reason="manual review completed")
+        suppression.refresh_from_db()
+        self.assertFalse(suppression.is_active)
+        self.assertTrue(UserActionLog.objects.filter(action_type=UserActionLog.ActionType.EMAIL_SUPPRESSION_CHANGED).exists())
+
+    def test_marketing_events_are_ignored(self):
+        email = self.make_submitted_email()
+        for event_type in ["opened", "unique_opened", "click", "unsubscribed"]:
+            event, created = process_brevo_delivery_event({"event": event_type, "correlation_token": email.correlation_token})
+            self.assertIsNone(event)
+            self.assertFalse(created)
+        email.refresh_from_db()
+        self.assertEqual(EmailDeliveryEvent.objects.count(), 0)
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.PENDING)
+
+    @override_settings(SMTP_USERNAME=TEST_SMTP_USERNAME, SMTP_PASSWORD=TEST_SMTP_PASSWORD_MARKER)
+    def test_delivery_logs_do_not_store_secrets_or_full_payload(self):
+        email = self.make_submitted_email()
+        event, created = process_brevo_delivery_event(
+            {
+                "event": "hard_bounce",
+                "correlation_token": email.correlation_token,
+                "event_id": "safe-id",
+                "message-id": "provider-safe-id",
+                "reason": f"bad address {TEST_SMTP_USERNAME} {TEST_SMTP_PASSWORD_MARKER} client@example.com 192.0.2.15 " + ("x" * 1500),
+                "provider_headers": {"redacted": "header-marker"},
+            }
+        )
+
+        self.assertTrue(created)
+        self.assertLessEqual(len(event.reason), 1000)
+        self.assertNotIn(TEST_SMTP_USERNAME, event.reason)
+        self.assertNotIn(TEST_SMTP_PASSWORD_MARKER, event.reason)
+        self.assertNotIn("client@example.com", event.reason)
+        self.assertNotIn("192.0.2.15", event.reason)
+        self.assertNotIn("provider_headers", event.metadata)
+        self.assertNotIn("header-marker", str(event.metadata))
+        self.assertNotIn(TEST_SMTP_PASSWORD_MARKER, str(UserActionLog.objects.filter(action_type=UserActionLog.ActionType.EMAIL_DELIVERY_EVENT).values_list("metadata", flat=True).first()))
 
 
 class UpdatePackageTests(TestCase):

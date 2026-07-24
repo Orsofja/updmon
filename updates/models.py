@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import secrets
 from uuid import uuid4
 
 from django.conf import settings
@@ -242,6 +243,8 @@ class UserActionLog(TimeStampedModel):
         EMAIL_RETRIED = "email_retried", "Повтор письма"
         EMAIL_LIMIT_BLOCKED = "email_limit_blocked", "Письмо заблокировано лимитом"
         EMAIL_EMERGENCY_STOP = "email_emergency_stop", "Аварийная остановка почты"
+        EMAIL_DELIVERY_EVENT = "email_delivery_event", "Событие доставки письма"
+        EMAIL_SUPPRESSION_CHANGED = "email_suppression_changed", "Изменена блокировка адреса"
         TEMPLATE_CHANGED = "template_changed", "Изменен шаблон письма"
         CHANNEL_CHANGED = "channel_changed", "Изменен канал отправки"
         PACKAGE_CHANGED = "package_changed", "Изменен комплект пополнения"
@@ -549,6 +552,10 @@ class EmailPreparationBatch(TimeStampedModel):
         return f"Email batch {self.pk or 'new'}"
 
 
+def generate_email_correlation_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
 class OutgoingEmail(TimeStampedModel):
     class Status(models.TextChoices):
         DRAFT = "draft", "Черновик"
@@ -564,7 +571,17 @@ class OutgoingEmail(TimeStampedModel):
         CANCELLED = "cancelled", "Отменено"
         SUPPRESSED = "suppressed", "Заблокировано"
 
+    class DeliveryStatus(models.TextChoices):
+        PENDING = "pending", "Ожидается"
+        DELIVERED = "delivered", "Доставлено"
+        DELAYED = "delayed", "Задерживается"
+        HARD_BOUNCED = "hard_bounced", "Жесткий возврат"
+        INVALID = "invalid", "Некорректный адрес"
+        BLOCKED = "blocked", "Заблокировано провайдером"
+        COMPLAINED = "complained", "Жалоба на письмо"
+
     SNAPSHOT_FIELDS = {
+        "correlation_token",
         "recipient_email",
         "subject_snapshot",
         "html_body_snapshot",
@@ -598,8 +615,13 @@ class OutgoingEmail(TimeStampedModel):
     preparation_batch = models.ForeignKey(EmailPreparationBatch, null=True, blank=True, related_name="emails", on_delete=models.CASCADE)
     distribution = models.ForeignKey(ClientDistribution, related_name="outgoing_emails", on_delete=models.PROTECT)
     idempotency_key = models.UUIDField("idempotency key", default=uuid4, unique=True, editable=False)
+    correlation_token = models.CharField("correlation token", max_length=96, default=generate_email_correlation_token, unique=True, editable=False)
     recipient_email = models.EmailField("получатель")
     status = models.CharField("статус", max_length=32, choices=Status.choices, default=Status.DRAFT)
+    delivery_status = models.CharField("статус доставки", max_length=32, choices=DeliveryStatus.choices, default=DeliveryStatus.PENDING)
+    delivery_updated_at = models.DateTimeField("последнее событие доставки", null=True, blank=True)
+    delivery_last_reason = models.TextField("причина доставки", blank=True)
+    delivery_requires_review = models.BooleanField("требует проверки доставки", default=False)
     template_version = models.ForeignKey(EmailTemplateVersion, null=True, blank=True, related_name="emails", on_delete=models.PROTECT)
     digest_version = models.ForeignKey(UpdateDigestVersion, null=True, blank=True, related_name="emails", on_delete=models.PROTECT)
     channel = models.ForeignKey(EmailChannel, null=True, blank=True, related_name="emails", on_delete=models.PROTECT)
@@ -634,12 +656,14 @@ class OutgoingEmail(TimeStampedModel):
         indexes = [
             models.Index(fields=["status", "created_at"], name="upd_email_status_created_idx"),
             models.Index(fields=["status", "queued_at"], name="upd_email_status_queued_idx"),
+            models.Index(fields=["delivery_status", "delivery_updated_at"], name="upd_email_delivery_status_idx"),
             models.Index(fields=["recipient_email"], name="upd_email_recipient_idx"),
         ]
         permissions = [
             ("queue_test_email", "Can put confirmed email into test queue"),
             ("retry_test_email", "Can retry test email"),
             ("download_test_email_file", "Can download test email file"),
+            ("lift_email_suppression", "Can lift suppressed email address"),
         ]
 
     def __str__(self) -> str:
@@ -662,6 +686,35 @@ class OutgoingEmail(TimeStampedModel):
         if prefetched is not None:
             return max(prefetched, key=lambda item: item.attempt_number, default=None)
         return self.send_attempts.order_by("-attempt_number").first()
+
+    @property
+    def latest_delivery_event(self):
+        prefetched = getattr(self, "_prefetched_objects_cache", {}).get("delivery_events")
+        if prefetched is not None:
+            return max(prefetched, key=lambda item: item.occurred_at, default=None)
+        return self.delivery_events.order_by("-occurred_at").first()
+
+    @property
+    def masked_recipient_email(self) -> str:
+        address = self.recipient_email or ""
+        if "@" not in address:
+            return "-"
+        local, domain = address.split("@", 1)
+        if "." in domain:
+            domain_name, suffix = domain.rsplit(".", 1)
+            masked_domain = f"{domain_name[:1]}***.{suffix}"
+        else:
+            masked_domain = "***"
+        masked_local = f"{local[:2]}***" if len(local) > 2 else f"{local[:1]}***"
+        return f"{masked_local}@{masked_domain}"
+
+    @property
+    def is_recipient_suppressed(self) -> bool:
+        return EmailSuppression.objects.filter(recipient_email=(self.recipient_email or "").strip().lower(), is_active=True).exists()
+
+    @property
+    def delivery_status_label(self) -> str:
+        return self.get_delivery_status_display()
 
     @property
     def user_status_label(self) -> str:
@@ -785,19 +838,33 @@ class EmailSendAttempt(TimeStampedModel):
 
 class EmailDeliveryEvent(TimeStampedModel):
     class EventType(models.TextChoices):
-        SUBMITTED = "submitted", "Передано SMTP"
         DELIVERED = "delivered", "Доставлено"
-        BOUNCED = "bounced", "Возврат"
-        BLOCKED = "blocked", "Заблокировано"
-        SPAM = "spam", "Spam"
-        OPENED = "opened", "Открыто"
-        CLICKED = "clicked", "Клик"
+        SOFT_BOUNCE = "soft_bounce", "Временный возврат"
+        DEFERRED = "deferred", "Отложено"
+        HARD_BOUNCE = "hard_bounce", "Жесткий возврат"
+        INVALID_EMAIL = "invalid_email", "Некорректный адрес"
+        BLOCKED = "blocked", "Заблокировано провайдером"
+        SPAM = "spam", "Жалоба на письмо"
+        ERROR = "error", "Ошибка доставки"
 
-    email = models.ForeignKey(OutgoingEmail, related_name="delivery_events", on_delete=models.CASCADE)
+    class MatchStatus(models.TextChoices):
+        MATCHED = "matched", "Сопоставлено"
+        UNMATCHED = "unmatched", "Не сопоставлено"
+        IGNORED = "ignored", "Не обрабатывается"
+
+    email = models.ForeignKey(OutgoingEmail, null=True, blank=True, related_name="delivery_events", on_delete=models.CASCADE)
     event_type = models.CharField("событие", max_length=32, choices=EventType.choices)
+    delivery_status = models.CharField("статус доставки", max_length=32, choices=OutgoingEmail.DeliveryStatus.choices, default=OutgoingEmail.DeliveryStatus.PENDING)
     provider_event_id = models.CharField("provider event id", max_length=255, blank=True)
+    event_fingerprint = models.CharField("fingerprint события", max_length=64, unique=True, null=True, blank=True)
+    provider_message_id = models.CharField("provider message id", max_length=255, blank=True)
+    correlation_token_hash = models.CharField("token hash", max_length=64, blank=True, db_index=True)
+    match_status = models.CharField("статус сопоставления", max_length=32, choices=MatchStatus.choices, default=MatchStatus.MATCHED)
+    reason = models.TextField("очищенная причина", blank=True)
+    requires_review = models.BooleanField("требует проверки", default=False)
     occurred_at = models.DateTimeField("время события", default=timezone.now)
-    payload = models.JSONField("payload", default=dict, blank=True)
+    received_at = models.DateTimeField("принято системой", default=timezone.now)
+    metadata = models.JSONField("детали", default=dict, blank=True)
 
     class Meta:
         verbose_name = "событие доставки"
@@ -805,7 +872,40 @@ class EmailDeliveryEvent(TimeStampedModel):
         ordering = ["-occurred_at"]
         indexes = [
             models.Index(fields=["event_type", "occurred_at"], name="upd_delivery_event_idx"),
+            models.Index(fields=["match_status", "received_at"], name="upd_delivery_match_idx"),
+            models.Index(fields=["delivery_status", "occurred_at"], name="upd_delivery_status_idx"),
         ]
+
+
+class EmailSuppression(TimeStampedModel):
+    class Reason(models.TextChoices):
+        HARD_BOUNCE = "hard_bounce", "Жесткий возврат"
+        INVALID_EMAIL = "invalid_email", "Некорректный адрес"
+        SPAM = "spam", "Жалоба на письмо"
+
+    recipient_email = models.EmailField("адрес")
+    reason = models.CharField("причина", max_length=32, choices=Reason.choices)
+    source_event = models.ForeignKey(EmailDeliveryEvent, null=True, blank=True, related_name="suppressions", on_delete=models.SET_NULL)
+    is_active = models.BooleanField("активно", default=True)
+    details = models.TextField("детали", blank=True)
+    lifted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
+    lifted_at = models.DateTimeField("снято", null=True, blank=True)
+    lift_reason = models.TextField("причина снятия", blank=True)
+
+    class Meta:
+        verbose_name = "блокировка адреса"
+        verbose_name_plural = "блокировки адресов"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["recipient_email"], condition=models.Q(is_active=True), name="uniq_active_email_suppression"),
+        ]
+        indexes = [
+            models.Index(fields=["recipient_email", "is_active"], name="upd_suppression_email_idx"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.recipient_email = (self.recipient_email or "").strip().lower()
+        return super().save(*args, **kwargs)
 
 
 class OutgoingEmailAttachment(TimeStampedModel):
