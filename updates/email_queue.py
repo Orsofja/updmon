@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import smtplib
 import socket
+import ssl
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from pathlib import Path
@@ -20,8 +22,9 @@ from .models import EmailSendAttempt, OutgoingEmail, UserActionLog
 from .update_packages import is_within_mb_limit, sha256_file
 
 
-SAFE_BACKENDS = {"file", "locmem"}
+SAFE_BACKENDS = {"file", "locmem", "smtp"}
 LOCMEM_OUTBOX: list[bytes] = []
+SMTP_CLIENT_FACTORY = None
 ACTIVE_ATTEMPT_RESULTS = {EmailSendAttempt.AttemptResult.STARTED}
 RETRYABLE_STATUSES = {OutgoingEmail.Status.TEMPORARY_FAILED}
 QUEUEABLE_STATUSES = {OutgoingEmail.Status.CONFIRMED}
@@ -39,6 +42,14 @@ class PermanentMailQueueError(Exception):
     pass
 
 
+class UnknownSubmissionMailQueueError(Exception):
+    pass
+
+
+class MailConfigurationError(PermanentMailQueueError, MailQueueError):
+    pass
+
+
 def backend_mode() -> str:
     return (getattr(settings, "EMAIL_BACKEND_MODE", "file") or "").strip().lower()
 
@@ -46,14 +57,67 @@ def backend_mode() -> str:
 def validate_safe_mail_configuration(*, require_enabled: bool = True) -> str:
     mode = backend_mode()
     if mode not in SAFE_BACKENDS:
-        raise MailQueueError(f"Mail backend '{mode or 'empty'}' is blocked in Block C. Allowed: file or locmem.")
+        raise MailQueueError(f"Mail backend '{mode or 'empty'}' is not allowed. Allowed: file, locmem or smtp.")
     if getattr(settings, "MAIL_EMERGENCY_STOP", False):
         raise MailQueueError("Аварийная остановка почты включена. Новые письма в очередь не ставятся.")
     if require_enabled and not getattr(settings, "EMAIL_SENDING_ENABLED", False):
         raise MailQueueError("Тестовая очередь выключена настройкой EMAIL_SENDING_ENABLED=false.")
     if mode == "file" and not getattr(settings, "MAIL_FILE_OUTBOX_DIR", ""):
         raise MailQueueError("Для file backend задайте приватный MAIL_FILE_OUTBOX_DIR.")
+    if mode == "smtp":
+        _smtp_settings()
     return mode
+
+
+def _bool_setting(name: str) -> bool:
+    return bool(getattr(settings, name, False))
+
+
+def _smtp_settings() -> dict[str, object]:
+    use_tls = _bool_setting("SMTP_USE_TLS")
+    use_ssl = _bool_setting("SMTP_USE_SSL")
+    if use_tls and use_ssl:
+        raise MailConfigurationError("SMTP_USE_TLS и SMTP_USE_SSL не могут быть включены одновременно.")
+    host = (getattr(settings, "SMTP_HOST", "") or "").strip()
+    if not host:
+        raise MailConfigurationError("SMTP_HOST не задан.")
+    port = int(getattr(settings, "SMTP_PORT", 0) or 0)
+    if port <= 0:
+        raise MailConfigurationError("SMTP_PORT должен быть положительным.")
+    timeout = int(getattr(settings, "SMTP_TIMEOUT", 20) or 20)
+    if timeout <= 0:
+        raise MailConfigurationError("SMTP_TIMEOUT должен быть положительным.")
+    return {
+        "host": host,
+        "port": port,
+        "username": getattr(settings, "SMTP_USERNAME", "") or "",
+        "password": getattr(settings, "SMTP_PASSWORD", "") or "",
+        "use_tls": use_tls,
+        "use_ssl": use_ssl,
+        "timeout": timeout,
+    }
+
+
+def _smtp_allowlist() -> set[str]:
+    configured = getattr(settings, "EMAIL_SMTP_RECIPIENT_ALLOWLIST", [])
+    if isinstance(configured, str):
+        configured = configured.split(",")
+    return {item.strip().lower() for item in configured if item and item.strip()}
+
+
+def _validate_smtp_recipient_allowed(email: OutgoingEmail) -> None:
+    allowlist = _smtp_allowlist()
+    if allowlist and email.recipient_email.lower() not in allowlist:
+        raise MailQueueError("Получатель не входит в SMTP allowlist.")
+
+
+def _sanitize_smtp_text(value: object) -> str:
+    text = str(value or "")
+    for secret in [getattr(settings, "SMTP_PASSWORD", ""), getattr(settings, "SMTP_USERNAME", "")]:
+        if secret:
+            text = text.replace(secret, "[hidden]")
+    text = " ".join(text.replace("\r", " ").replace("\n", " ").split())
+    return text[:1000]
 
 
 def can_user_manage_email(user, email: OutgoingEmail) -> None:
@@ -79,6 +143,18 @@ def _validate_queue_limits(user, count: int) -> None:
         raise MailQueueError("Постановка заблокирована дневным лимитом тестовой очереди.")
 
 
+def _validate_smtp_processing_limits(email: OutgoingEmail) -> None:
+    now = timezone.now()
+    hour_start = now - timezone.timedelta(hours=1)
+    day_start = now - timezone.timedelta(days=1)
+    hourly = OutgoingEmail.objects.filter(queued_at__gte=hour_start).exclude(pk=email.pk).count()
+    daily = OutgoingEmail.objects.filter(queued_at__gte=day_start).exclude(pk=email.pk).count()
+    if hourly + 1 > getattr(settings, "MAIL_MAX_PER_HOUR", 40):
+        raise MailQueueError("SMTP-обработка заблокирована часовым лимитом.")
+    if daily + 1 > getattr(settings, "MAIL_MAX_PER_DAY", 250):
+        raise MailQueueError("SMTP-обработка заблокирована дневным лимитом.")
+
+
 def validate_queueable_email(email: OutgoingEmail, *, actor=None) -> None:
     if actor is not None:
         can_user_manage_email(actor, email)
@@ -88,6 +164,8 @@ def validate_queueable_email(email: OutgoingEmail, *, actor=None) -> None:
     validate_email(email.recipient_email)
     if not email.channel_id or not email.channel.is_active:
         raise MailQueueError("Канал письма не активен.")
+    if backend_mode() == "smtp":
+        _validate_smtp_recipient_allowed(email)
     if email.confirmed_fingerprint and snapshot_fingerprint(email) != email.confirmed_fingerprint:
         raise MailQueueError("Снимок письма изменен.")
     if email.package_id:
@@ -104,6 +182,35 @@ def validate_queueable_email(email: OutgoingEmail, *, actor=None) -> None:
             raise MailQueueError("ZIP-вложение не найдено или изменено после подтверждения.")
     if _active_attempt_exists(email):
         raise MailQueueError("Письмо уже обрабатывается.")
+    if email.send_attempts.filter(result=EmailSendAttempt.AttemptResult.SUBMITTED).exists():
+        raise MailQueueError("Для письма уже есть успешная попытка обработки.")
+
+
+def validate_smtp_processable_email(email: OutgoingEmail) -> None:
+    if email.status != OutgoingEmail.Status.SENDING or not email.queued_at:
+        raise MailQueueError("SMTP-обработка разрешена только для письма, взятого из очереди.")
+    validate_safe_mail_configuration(require_enabled=True)
+    validate_email(email.recipient_email)
+    _validate_smtp_processing_limits(email)
+    _validate_smtp_recipient_allowed(email)
+    if not email.channel_id or not email.channel.is_active:
+        raise MailQueueError("Канал письма не активен.")
+    if email.confirmed_fingerprint and snapshot_fingerprint(email) != email.confirmed_fingerprint:
+        raise MailQueueError("Снимок письма изменен.")
+    if email.send_attempts.filter(result=EmailSendAttempt.AttemptResult.SUBMITTED).exists():
+        raise MailQueueError("Для письма уже есть успешная попытка обработки.")
+    if email.package_id:
+        if email.package.status in {"revoked", "expired"}:
+            raise MailQueueError("Комплект письма отозван или просрочен.")
+        if email.package.sendability() == "blocked":
+            raise MailQueueError("Комплект письма просрочен.")
+        try:
+            attachment = email.attachment_snapshot
+        except OutgoingEmail.attachment_snapshot.RelatedObjectDoesNotExist as exc:
+            raise MailQueueError("Для письма с комплектом нет подтвержденного снимка вложения.") from exc
+        zip_path = Path(attachment.zip_storage_path)
+        if not zip_path.exists() or sha256_file(zip_path) != attachment.sha256:
+            raise MailQueueError("ZIP-вложение не найдено или изменено после подтверждения.")
 
 
 def queue_confirmed_emails(email_ids: list[int], *, actor) -> int:
@@ -196,6 +303,104 @@ def _write_locmem_backend(email: OutgoingEmail, attempt_number: int) -> tuple[st
     return sha256, f"locmem://email/{email.pk}/attempt/{attempt_number}"
 
 
+def _smtp_client(config: dict[str, object]):
+    if SMTP_CLIENT_FACTORY is not None:
+        return SMTP_CLIENT_FACTORY(config)
+    klass = smtplib.SMTP_SSL if config["use_ssl"] else smtplib.SMTP
+    return klass(config["host"], int(config["port"]), timeout=int(config["timeout"]))
+
+
+def _smtp_error_code(exc: Exception) -> int | None:
+    code = getattr(exc, "smtp_code", None)
+    try:
+        return int(code) if code is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _smtp_error_text(exc: Exception) -> str:
+    error = getattr(exc, "smtp_error", "")
+    if isinstance(error, bytes):
+        error = error.decode("utf-8", errors="replace")
+    return _sanitize_smtp_text(error or exc)
+
+
+def _with_smtp_details(exc: Exception, *, code: int | None, response: str) -> Exception:
+    setattr(exc, "smtp_response_code", code)
+    setattr(exc, "smtp_response", _sanitize_smtp_text(response))
+    return exc
+
+
+def _raise_by_smtp_code(exc: Exception) -> None:
+    code = _smtp_error_code(exc)
+    text = _smtp_error_text(exc)
+    if code is not None and 400 <= code < 500:
+        raise _with_smtp_details(TemporaryMailQueueError(text), code=code, response=text) from exc
+    raise _with_smtp_details(PermanentMailQueueError(text), code=code, response=text) from exc
+
+
+def _send_smtp_backend(email: OutgoingEmail, attempt_number: int) -> tuple[str, str, str, int | None, str]:
+    config = _smtp_settings()
+    mime_bytes = build_mime_message(email)
+    sha256 = hashlib.sha256(mime_bytes).hexdigest()
+    message = EmailMessage()
+    # Reparse-free path: send the already built standards-compliant message.
+    from email import policy
+    from email.parser import BytesParser
+
+    message = BytesParser(policy=policy.default).parsebytes(mime_bytes)
+    client = None
+    try:
+        try:
+            client = _smtp_client(config)
+            if config["use_tls"]:
+                client.starttls(context=ssl.create_default_context())
+            if config["username"]:
+                client.login(config["username"], config["password"])
+        except smtplib.SMTPAuthenticationError as exc:
+            text = _smtp_error_text(exc)
+            raise _with_smtp_details(PermanentMailQueueError(text), code=_smtp_error_code(exc), response=text) from exc
+        except smtplib.SMTPResponseException as exc:
+            _raise_by_smtp_code(exc)
+        except (TimeoutError, socket.timeout, OSError) as exc:
+            raise TemporaryMailQueueError(_sanitize_smtp_text(exc)) from exc
+        except smtplib.SMTPException as exc:
+            raise PermanentMailQueueError(_sanitize_smtp_text(exc)) from exc
+
+        try:
+            refused = client.send_message(message)
+        except smtplib.SMTPDataError as exc:
+            _raise_by_smtp_code(exc)
+        except smtplib.SMTPRecipientsRefused as exc:
+            codes = [value[0] for value in exc.recipients.values() if value]
+            response = _sanitize_smtp_text(exc)
+            code = int(codes[0]) if codes else None
+            if codes and all(400 <= int(code) < 500 for code in codes):
+                raise _with_smtp_details(TemporaryMailQueueError(response), code=code, response=response) from exc
+            raise _with_smtp_details(PermanentMailQueueError(response), code=code, response=response) from exc
+        except smtplib.SMTPServerDisconnected as exc:
+            raise UnknownSubmissionMailQueueError(_sanitize_smtp_text(exc)) from exc
+        except (TimeoutError, socket.timeout) as exc:
+            raise TemporaryMailQueueError(_sanitize_smtp_text(exc)) from exc
+        except OSError as exc:
+            raise UnknownSubmissionMailQueueError(_sanitize_smtp_text(exc)) from exc
+        except smtplib.SMTPResponseException as exc:
+            _raise_by_smtp_code(exc)
+        except smtplib.SMTPException as exc:
+            raise PermanentMailQueueError(_sanitize_smtp_text(exc)) from exc
+
+        if refused:
+            raise PermanentMailQueueError("SMTP refused one or more recipients.")
+        smtp_message_id = str(message.get("Message-ID", "")).strip()
+        return sha256, "smtp://submitted", smtp_message_id, 250, "OK"
+    finally:
+        if client is not None:
+            try:
+                client.quit()
+            except Exception:
+                pass
+
+
 def _next_attempt_number(email: OutgoingEmail) -> int:
     latest = email.send_attempts.aggregate(number=Max("attempt_number"))["number"]
     return (latest or 0) + 1
@@ -223,7 +428,11 @@ def claim_next_queued_email(*, worker_id: str) -> OutgoingEmail | None:
 
 
 def process_email(email: OutgoingEmail, *, worker_id: str | None = None) -> EmailSendAttempt:
-    mode = validate_safe_mail_configuration(require_enabled=True)
+    mode = backend_mode()
+    if mode not in SAFE_BACKENDS:
+        raise MailQueueError(f"Mail backend '{mode or 'empty'}' is not allowed. Allowed: file, locmem or smtp.")
+    if mode != "smtp":
+        validate_safe_mail_configuration(require_enabled=True)
     worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}"
     with transaction.atomic():
         email = OutgoingEmail.objects.select_for_update().get(pk=email.pk)
@@ -240,15 +449,50 @@ def process_email(email: OutgoingEmail, *, worker_id: str | None = None) -> Emai
         )
 
     try:
+        smtp_message_id = ""
+        smtp_response_code = None
+        smtp_response = ""
+        if mode == "smtp":
+            validate_smtp_processable_email(email)
         if mode == "file":
             sha256, artifact_path = _write_file_backend(email, attempt_number)
         elif mode == "locmem":
             sha256, artifact_path = _write_locmem_backend(email, attempt_number)
+        elif mode == "smtp":
+            sha256, artifact_path, smtp_message_id, smtp_response_code, smtp_response = _send_smtp_backend(email, attempt_number)
         else:
             raise PermanentMailQueueError("Недопустимый backend.")
     except TemporaryMailQueueError as exc:
-        return _finish_attempt(email, attempt, OutgoingEmail.Status.TEMPORARY_FAILED, str(exc), can_retry=True)
+        return _finish_attempt(
+            email,
+            attempt,
+            OutgoingEmail.Status.TEMPORARY_FAILED,
+            str(exc),
+            smtp_response_code=getattr(exc, "smtp_response_code", None),
+            smtp_response=getattr(exc, "smtp_response", ""),
+            can_retry=True,
+        )
+    except UnknownSubmissionMailQueueError as exc:
+        return _finish_attempt(
+            email,
+            attempt,
+            OutgoingEmail.Status.SUBMISSION_UNKNOWN,
+            str(exc),
+            smtp_response_code=getattr(exc, "smtp_response_code", None),
+            smtp_response=getattr(exc, "smtp_response", ""),
+            can_retry=False,
+        )
     except PermanentMailQueueError as exc:
+        return _finish_attempt(
+            email,
+            attempt,
+            OutgoingEmail.Status.PERMANENT_FAILED,
+            str(exc),
+            smtp_response_code=getattr(exc, "smtp_response_code", None),
+            smtp_response=getattr(exc, "smtp_response", ""),
+            can_retry=False,
+        )
+    except MailQueueError as exc:
         return _finish_attempt(email, attempt, OutgoingEmail.Status.PERMANENT_FAILED, str(exc), can_retry=False)
 
     return _finish_attempt(
@@ -258,6 +502,9 @@ def process_email(email: OutgoingEmail, *, worker_id: str | None = None) -> Emai
         "",
         mime_sha256=sha256,
         artifact_path=artifact_path,
+        smtp_message_id=smtp_message_id,
+        smtp_response_code=smtp_response_code,
+        smtp_response=smtp_response,
         can_retry=False,
     )
 
@@ -270,6 +517,9 @@ def _finish_attempt(
     *,
     mime_sha256: str = "",
     artifact_path: str = "",
+    smtp_message_id: str = "",
+    smtp_response_code: int | None = None,
+    smtp_response: str = "",
     can_retry: bool = False,
 ) -> EmailSendAttempt:
     with transaction.atomic():
@@ -279,7 +529,12 @@ def _finish_attempt(
             email.transition_to(OutgoingEmail.Status.SUBMITTED)
             result = EmailSendAttempt.AttemptResult.SUBMITTED
             action = UserActionLog.ActionType.EMAIL_SUBMITTED
-            title = "MIME-письмо сохранено file backend"
+            title = "Письмо обработано backend"
+        elif status == OutgoingEmail.Status.SUBMISSION_UNKNOWN:
+            email.transition_to(OutgoingEmail.Status.SUBMISSION_UNKNOWN)
+            result = EmailSendAttempt.AttemptResult.SUBMISSION_UNKNOWN
+            action = UserActionLog.ActionType.EMAIL_FAILED
+            title = "Результат отправки письма неизвестен"
         elif status == OutgoingEmail.Status.TEMPORARY_FAILED:
             email.transition_to(OutgoingEmail.Status.TEMPORARY_FAILED)
             result = EmailSendAttempt.AttemptResult.TEMPORARY_FAILED
@@ -298,6 +553,9 @@ def _finish_attempt(
         attempt.sanitized_error = error[:1000]
         attempt.mime_sha256 = mime_sha256
         attempt.artifact_path = artifact_path
+        attempt.smtp_message_id = smtp_message_id[:255]
+        attempt.smtp_response_code = smtp_response_code
+        attempt.smtp_response = _sanitize_smtp_text(smtp_response)
         attempt.can_retry = can_retry
         if can_retry and attempt.attempt_number < getattr(settings, "MAIL_MAX_ATTEMPTS", 3):
             attempt.next_retry_at = timezone.now() + timezone.timedelta(seconds=getattr(settings, "MAIL_RETRY_DELAY_SECONDS", 300))
@@ -310,20 +568,43 @@ def _finish_attempt(
             attempt.result = EmailSendAttempt.AttemptResult.PERMANENT_FAILED
             attempt.sanitized_error = email.last_error
         attempt.save()
+        metadata = {
+            "email_id": email.pk,
+            "attempt_id": attempt.pk,
+            "backend": attempt.backend,
+            "mime_sha256": mime_sha256,
+        }
+        if attempt.smtp_response_code:
+            metadata["smtp_response_code"] = attempt.smtp_response_code
         log_user_action(
             action_type=action,
             title=title,
             distribution=email.distribution,
             description=attempt.sanitized_error,
-            metadata={"email_id": email.pk, "attempt_id": attempt.pk, "backend": attempt.backend, "mime_sha256": mime_sha256},
+            metadata=metadata,
         )
     return attempt
 
 
-def retry_email(email: OutgoingEmail, *, actor) -> None:
+def retry_email(email: OutgoingEmail, *, actor, acknowledge_unknown_risk: bool = False) -> None:
     can_user_manage_email(actor, email)
     if email.status == OutgoingEmail.Status.SUBMITTED:
         raise MailQueueError("Сохраненное file-backend письмо не повторяется автоматически.")
+    if email.status == OutgoingEmail.Status.SUBMISSION_UNKNOWN:
+        if not (actor.is_superuser or actor.has_perm("updates.retry_test_email")):
+            raise PermissionDenied("Нет права на повтор письма с неизвестным результатом отправки.")
+        if not acknowledge_unknown_risk:
+            raise MailQueueError("Подтвердите риск дубля перед повтором письма с неизвестным результатом отправки.")
+        email.transition_to(OutgoingEmail.Status.QUEUED, actor=actor)
+        log_user_action(
+            actor=actor,
+            action_type=UserActionLog.ActionType.EMAIL_RETRIED,
+            title="Письмо с неизвестным результатом возвращено в очередь вручную",
+            distribution=email.distribution,
+            description="Пользователь подтвердил риск повторной отправки.",
+            metadata={"email_id": email.pk, "risk_acknowledged": True},
+        )
+        return
     if email.status not in RETRYABLE_STATUSES:
         raise MailQueueError("Повтор возможен только после временной ошибки.")
     latest = email.send_attempts.order_by("-attempt_number").first()

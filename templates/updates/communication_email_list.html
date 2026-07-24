@@ -69,6 +69,16 @@
                                         <button class="button secondary compact" type="submit">Повторить</button>
                                     </form>
                                 {% endif %}
+                                {% if email.status == "submission_unknown" %}
+                                    <form method="post" action="{% url 'communication_retry_email' email.pk %}" class="form-stack compact">
+                                        {% csrf_token %}
+                                        <label class="checkbox-line">
+                                            <input type="checkbox" name="acknowledge_unknown_risk" value="1" required>
+                                            <span>Подтверждаю риск дубля</span>
+                                        </label>
+                                        <button class="button warning compact" type="submit">Повторить вручную</button>
+                                    </form>
+                                {% endif %}
                                 {% if latest and latest.artifact_path and latest.backend == "file" %}
                                     <a class="button secondary compact" href="{% url 'communication_download_attempt' latest.pk %}">.eml</a>
                                 {% endif %}
@@ -114,6 +124,16 @@
                         <form method="post" action="{% url 'communication_retry_email' email.pk %}">
                             {% csrf_token %}
                             <button class="button secondary compact" type="submit">Повторить</button>
+                        </form>
+                    {% endif %}
+                    {% if email.status == "submission_unknown" %}
+                        <form method="post" action="{% url 'communication_retry_email' email.pk %}" class="form-stack compact">
+                            {% csrf_token %}
+                            <label class="checkbox-line">
+                                <input type="checkbox" name="acknowledge_unknown_risk" value="1" required>
+                                <span>Подтверждаю риск дубля</span>
+                            </label>
+                            <button class="button warning compact" type="submit">Повторить вручную</button>
                         </form>
                     {% endif %}
                     {% if latest and latest.artifact_path and latest.backend == "file" %}

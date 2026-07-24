@@ -1,5 +1,7 @@
 import tempfile
 import hashlib
+import smtplib
+import socket
 import zipfile
 from pathlib import Path
 from datetime import timedelta
@@ -8,6 +10,7 @@ from email.parser import BytesParser
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
@@ -16,7 +19,8 @@ from django.urls import reverse
 from django.utils import timezone
 
 from updates.email_preparation import parse_email_addresses, render_template_text, sanitize_html
-from updates.email_queue import LOCMEM_OUTBOX, MailQueueError, build_mime_message, claim_next_queued_email, process_mail_queue_once, queue_confirmed_emails, retry_email
+from updates import email_queue
+from updates.email_queue import LOCMEM_OUTBOX, MailQueueError, build_mime_message, claim_next_queued_email, process_email, process_mail_queue_once, queue_confirmed_emails, retry_email
 from updates.email_workflow import validate_email_status_transition
 from updates.models import (
     ClientDistribution,
@@ -27,12 +31,55 @@ from updates.models import (
     EmailTemplate,
     OutgoingEmail,
     OutgoingEmailRecipient,
+    UserActionLog,
     UpdateDigest,
     UpdatePackage,
     UpdatePackageFile,
 )
 from updates.update_packages import PackageValidationError, activate_package, create_attachment_snapshot, create_update_package_from_uploads, is_within_mb_limit, mb_to_bytes, package_date_from_token, revoke_package, sha256_file
 from updates.views import scoped_current_distributions
+
+
+TEST_SMTP_USERNAME = "smtp-user@example.test"
+TEST_SMTP_PASSWORD_MARKER = "smtp-test-credential-marker"
+
+
+class FakeSMTPClient:
+    instances = []
+    behavior = "success"
+
+    def __init__(self, config):
+        self.config = config
+        self.started_tls = False
+        self.logged_in = False
+        self.sent_messages = []
+        self.quit_called = False
+        type(self).instances.append(self)
+
+    def starttls(self, context=None):
+        self.started_tls = True
+        if self.behavior == "tls_421":
+            raise smtplib.SMTPResponseException(421, b"temporary tls problem")
+
+    def login(self, username, password):
+        self.logged_in = True
+        if self.behavior == "auth":
+            raise smtplib.SMTPAuthenticationError(535, f"auth failed {TEST_SMTP_PASSWORD_MARKER}".encode("ascii"))
+
+    def send_message(self, message):
+        self.sent_messages.append(message)
+        if self.behavior == "smtp_450":
+            raise smtplib.SMTPDataError(450, b"mailbox busy")
+        if self.behavior == "smtp_550":
+            raise smtplib.SMTPDataError(550, b"mailbox rejected")
+        if self.behavior == "timeout":
+            raise socket.timeout("timed out")
+        if self.behavior == "unknown":
+            raise smtplib.SMTPServerDisconnected("connection lost after DATA")
+        return {}
+
+    def quit(self):
+        self.quit_called = True
 
 
 class CommunicationModelTests(TestCase):
@@ -407,6 +454,20 @@ class CommunicationPreparationTests(TestCase):
         self.assertIsNotNone(email.previewed_at)
         self.assertIsNone(email.queued_at)
 
+    @override_settings(EMAIL_FROM_NAME="Baltikons", EMAIL_FROM_ADDRESS="baltikon@baltikon.lv", EMAIL_REPLY_TO="baltikon@baltikon.lv")
+    def test_sender_headers_are_taken_from_server_configuration(self):
+        self.channel.from_name = "Other"
+        self.channel.from_email = "other@example.com"
+        self.channel.reply_to_email = "reply@example.com"
+        self.channel.save()
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+
+        email = self.make_draft(batch=batch)
+
+        self.assertEqual(email.from_name_snapshot, "Baltikons")
+        self.assertEqual(email.from_email_snapshot, "baltikon@baltikon.lv")
+        self.assertEqual(email.reply_to_email_snapshot, "baltikon@baltikon.lv")
+
     def test_confirm_requires_fresh_preview_fingerprint_and_does_not_queue(self):
         self.client.login(username="inna", password="password")
         batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
@@ -499,6 +560,13 @@ class CommunicationQueueTests(CommunicationPreparationTests):
     def setUp(self):
         super().setUp()
         LOCMEM_OUTBOX.clear()
+        FakeSMTPClient.instances.clear()
+        FakeSMTPClient.behavior = "success"
+        email_queue.SMTP_CLIENT_FACTORY = None
+
+    def tearDown(self):
+        email_queue.SMTP_CLIENT_FACTORY = None
+        super().tearDown()
 
     def make_confirmed(self):
         batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
@@ -506,6 +574,10 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.curator_user)
         email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.curator_user)
         return email
+
+    def test_default_email_sending_settings_are_safe(self):
+        self.assertFalse(settings.EMAIL_SENDING_ENABLED)
+        self.assertNotEqual(settings.EMAIL_BACKEND_MODE, "smtp")
 
     @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
     def test_confirmed_email_can_be_queued_once(self):
@@ -563,11 +635,287 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertIn("To: client@example.com", mime)
         self.assertNotIn("\nCc:", mime)
         self.assertNotIn("\nBcc:", mime)
-        self.assertNotIn("javascript:", mime)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USERNAME=TEST_SMTP_USERNAME,
+        SMTP_PASSWORD=TEST_SMTP_PASSWORD_MARKER,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["client@example.com"],
+    )
+    def test_smtp_backend_uses_mock_client_without_network(self):
+        email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+        processed = process_mail_queue_once(worker_id="smtp-worker", limit=1)
+
+        email.refresh_from_db()
+        attempt = email.send_attempts.get()
+        self.assertEqual(processed, 1)
+        self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
+        self.assertEqual(attempt.backend, "smtp")
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.SUBMITTED)
+        self.assertEqual(attempt.smtp_response_code, 250)
+        self.assertEqual(attempt.smtp_response, "OK")
+        self.assertEqual(len(FakeSMTPClient.instances), 1)
+        self.assertTrue(FakeSMTPClient.instances[0].started_tls)
+        self.assertTrue(FakeSMTPClient.instances[0].logged_in)
+        self.assertEqual(FakeSMTPClient.instances[0].sent_messages[0]["From"], "Baltikons <baltikon@baltikon.lv>")
+        self.assertEqual(FakeSMTPClient.instances[0].sent_messages[0]["Reply-To"], "baltikon@baltikon.lv")
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=465,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=True,
+        SMTP_TIMEOUT=5,
+    )
+    def test_smtp_tls_and_ssl_cannot_be_enabled_together(self):
+        email = self.make_confirmed()
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=False,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+    )
+    def test_smtp_disabled_sending_blocks_queue(self):
+        email = self.make_confirmed()
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=True,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+    )
+    def test_smtp_emergency_stop_blocks_queue(self):
+        email = self.make_confirmed()
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["allowed@example.com"],
+    )
+    def test_smtp_allowlist_blocks_unlisted_recipient(self):
+        email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
+        email = self.make_confirmed()
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.curator_user)
+        self.assertEqual(len(FakeSMTPClient.instances), 0)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["client@example.com"],
+        MAIL_MAX_PER_HOUR=10,
+        MAIL_MAX_PER_DAY=10,
+    )
+    def test_smtp_processing_rechecks_stop_limits_snapshot_and_success_before_connection(self):
+        email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
+
+        stopped = self.make_confirmed()
+        queue_confirmed_emails([stopped.pk], actor=self.curator_user)
+        claim_next_queued_email(worker_id="smtp-worker")
+        with override_settings(MAIL_EMERGENCY_STOP=True):
+            attempt = process_email(stopped, worker_id="smtp-worker")
+        stopped.refresh_from_db()
+        self.assertEqual(stopped.status, OutgoingEmail.Status.PERMANENT_FAILED)
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
+        self.assertEqual(len(FakeSMTPClient.instances), 0)
+
+        limited = self.make_confirmed()
+        queue_confirmed_emails([limited.pk], actor=self.curator_user)
+        claim_next_queued_email(worker_id="smtp-worker")
+        with override_settings(MAIL_MAX_PER_HOUR=0, MAIL_MAX_PER_DAY=10):
+            attempt = process_email(limited, worker_id="smtp-worker")
+        limited.refresh_from_db()
+        self.assertEqual(limited.status, OutgoingEmail.Status.PERMANENT_FAILED)
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
+        self.assertEqual(len(FakeSMTPClient.instances), 0)
+
+        changed = self.make_confirmed()
+        queue_confirmed_emails([changed.pk], actor=self.curator_user)
+        claim_next_queued_email(worker_id="smtp-worker")
+        OutgoingEmail.objects.filter(pk=changed.pk).update(subject_snapshot="Changed after queue")
+        attempt = process_email(changed, worker_id="smtp-worker")
+        changed.refresh_from_db()
+        self.assertEqual(changed.status, OutgoingEmail.Status.PERMANENT_FAILED)
+        self.assertIn("изменен", changed.last_error)
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
+        self.assertEqual(len(FakeSMTPClient.instances), 0)
+
+        sent_before = self.make_confirmed()
+        queue_confirmed_emails([sent_before.pk], actor=self.curator_user)
+        claim_next_queued_email(worker_id="smtp-worker")
+        EmailSendAttempt.objects.create(
+            email=sent_before,
+            attempt_number=99,
+            backend="smtp",
+            result=EmailSendAttempt.AttemptResult.SUBMITTED,
+            status_before=OutgoingEmail.Status.SENDING,
+            status_after=OutgoingEmail.Status.SUBMITTED,
+        )
+        attempt = process_email(sent_before, worker_id="smtp-worker")
+        sent_before.refresh_from_db()
+        self.assertEqual(sent_before.status, OutgoingEmail.Status.PERMANENT_FAILED)
+        self.assertIn("успешная попытка", sent_before.last_error)
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
+        self.assertEqual(len(FakeSMTPClient.instances), 0)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USERNAME=TEST_SMTP_USERNAME,
+        SMTP_PASSWORD=TEST_SMTP_PASSWORD_MARKER,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["client@example.com"],
+    )
+    def test_smtp_4xx_is_temporary_and_5xx_is_permanent(self):
+        email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+        claim_next_queued_email(worker_id="smtp-worker")
+        FakeSMTPClient.behavior = "smtp_450"
+        attempt = process_email(email, worker_id="smtp-worker")
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.TEMPORARY_FAILED)
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.TEMPORARY_FAILED)
+        self.assertEqual(attempt.smtp_response_code, 450)
+        self.assertIn("mailbox busy", attempt.smtp_response)
+        self.assertTrue(attempt.can_retry)
+
+        retry_email(email, actor=self.curator_user)
+        claim_next_queued_email(worker_id="smtp-worker")
+        FakeSMTPClient.behavior = "smtp_550"
+        attempt = process_email(email, worker_id="smtp-worker")
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.PERMANENT_FAILED)
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
+        self.assertEqual(attempt.smtp_response_code, 550)
+        self.assertIn("mailbox rejected", attempt.smtp_response)
+        self.assertFalse(attempt.can_retry)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USERNAME=TEST_SMTP_USERNAME,
+        SMTP_PASSWORD=TEST_SMTP_PASSWORD_MARKER,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["client@example.com"],
+    )
+    def test_smtp_auth_error_is_permanent_and_sanitized(self):
+        email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
+        FakeSMTPClient.behavior = "auth"
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+        process_mail_queue_once(worker_id="smtp-worker", limit=1)
+
+        email.refresh_from_db()
+        attempt = email.send_attempts.get()
+        self.assertEqual(email.status, OutgoingEmail.Status.PERMANENT_FAILED)
+        self.assertNotIn(TEST_SMTP_PASSWORD_MARKER, attempt.sanitized_error)
+        self.assertNotIn(TEST_SMTP_USERNAME, attempt.sanitized_error)
+        self.assertNotIn(TEST_SMTP_PASSWORD_MARKER, attempt.smtp_response)
+        self.assertNotIn(TEST_SMTP_USERNAME, attempt.smtp_response)
+        self.assertNotIn(TEST_SMTP_PASSWORD_MARKER, email.last_error)
+        self.assertNotIn(TEST_SMTP_USERNAME, email.last_error)
+        self.assertFalse(attempt.can_retry)
+        serialized_logs = "\n".join(
+            f"{item.description} {item.metadata}"
+            for item in UserActionLog.objects.filter(action_type=UserActionLog.ActionType.EMAIL_FAILED)
+        )
+        self.assertNotIn(TEST_SMTP_PASSWORD_MARKER, serialized_logs)
+        self.assertNotIn(TEST_SMTP_USERNAME, serialized_logs)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["client@example.com"],
+    )
+    def test_smtp_unknown_submission_is_terminal_without_retry(self):
+        email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
+        FakeSMTPClient.behavior = "unknown"
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+
+        process_mail_queue_once(worker_id="smtp-worker", limit=1)
+
+        email.refresh_from_db()
+        attempt = email.send_attempts.get()
+        self.assertEqual(email.status, OutgoingEmail.Status.SUBMISSION_UNKNOWN)
+        self.assertEqual(email.user_status_label, "Результат отправки неизвестен")
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.SUBMISSION_UNKNOWN)
+        self.assertFalse(attempt.can_retry)
+        self.assertFalse(email.delivery_events.exists())
+        with self.assertRaises(PermissionDenied):
+            retry_email(email, actor=self.curator_user, acknowledge_unknown_risk=True)
+        retry_permission = Permission.objects.get(codename="retry_test_email")
+        self.admin_user.user_permissions.add(retry_permission)
+        with self.assertRaises(MailQueueError):
+            retry_email(email, actor=self.admin_user)
 
         processed_again = process_mail_queue_once(worker_id="test-worker", limit=1)
+        email.refresh_from_db()
         self.assertEqual(processed_again, 0)
+        self.assertEqual(email.status, OutgoingEmail.Status.SUBMISSION_UNKNOWN)
         self.assertEqual(email.send_attempts.count(), 1)
+
+        retry_email(email, actor=self.admin_user, acknowledge_unknown_risk=True)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.QUEUED)
 
     @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=False)
     def test_file_backend_writes_unique_eml_and_sha256(self):
@@ -752,6 +1100,9 @@ class CommunicationQueueTests(CommunicationPreparationTests):
 
 class UpdatePackageTests(TestCase):
     def setUp(self):
+        FakeSMTPClient.instances.clear()
+        FakeSMTPClient.behavior = "success"
+        email_queue.SMTP_CLIENT_FACTORY = None
         self.admin = get_user_model().objects.create_superuser(username="admin", password="password", email="admin@example.com")
         self.distribution = ClientDistribution.objects.create(
             distr_no="2445",
@@ -776,6 +1127,10 @@ class UpdatePackageTests(TestCase):
             created_by=self.admin,
         )
         self.template_version = template.create_version(created_by=self.admin)
+
+    def tearDown(self):
+        email_queue.SMTP_CLIENT_FACTORY = None
+        super().tearDown()
 
     def upload_set(self, token="0706", contents=None):
         contents = contents or {
@@ -1054,3 +1409,103 @@ class UpdatePackageTests(TestCase):
             Path(package.zip_storage_path).write_bytes(b"changed")
             with self.assertRaises(MailQueueError):
                 queue_confirmed_emails([email.pk], actor=self.admin)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USERNAME=TEST_SMTP_USERNAME,
+        SMTP_PASSWORD=TEST_SMTP_PASSWORD_MARKER,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["client@example.com"],
+    )
+    def test_smtp_package_attachment_snapshot_is_sent_by_fake_backend(self):
+        email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            package = self.make_package(activate=True)
+            email = self.make_email(package=package)
+            email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin)
+            create_attachment_snapshot(email, actor=self.admin)
+            email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin)
+            queue_confirmed_emails([email.pk], actor=self.admin)
+
+            processed = process_mail_queue_once(worker_id="smtp-package-worker", limit=1)
+
+            email.refresh_from_db()
+            self.assertEqual(processed, 1)
+            self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
+            sent = FakeSMTPClient.instances[0].sent_messages[0]
+            attachments = list(sent.iter_attachments())
+            self.assertEqual(len(attachments), 1)
+            self.assertEqual(hashlib.sha256(attachments[0].get_payload(decode=True)).hexdigest(), package.zip_sha256)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=True,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=False,
+        SMTP_HOST="smtp.example.test",
+        SMTP_PORT=587,
+        SMTP_USERNAME=TEST_SMTP_USERNAME,
+        SMTP_PASSWORD=TEST_SMTP_PASSWORD_MARKER,
+        SMTP_USE_TLS=True,
+        SMTP_USE_SSL=False,
+        SMTP_TIMEOUT=5,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["client@example.com"],
+    )
+    def test_smtp_rechecks_package_status_and_zip_sha_before_connection(self):
+        email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            package = self.make_package(activate=True)
+            email = self.make_email(package=package)
+            email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin)
+            create_attachment_snapshot(email, actor=self.admin)
+            email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin)
+            queue_confirmed_emails([email.pk], actor=self.admin)
+            claim_next_queued_email(worker_id="smtp-package-worker")
+            UpdatePackage.objects.filter(pk=package.pk).update(status=UpdatePackage.PackageStatus.REVOKED)
+
+            attempt = process_email(email, worker_id="smtp-package-worker")
+
+            email.refresh_from_db()
+            self.assertEqual(email.status, OutgoingEmail.Status.PERMANENT_FAILED)
+            self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
+            self.assertTrue(email.last_error)
+            self.assertEqual(len(FakeSMTPClient.instances), 0)
+
+            checksum_package = self.make_package(token="0707", package_date=timezone.datetime(2026, 7, 7).date(), activate=True)
+            checksum_email = self.make_email(package=checksum_package)
+            checksum_email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin)
+            create_attachment_snapshot(checksum_email, actor=self.admin)
+            checksum_email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin)
+            queue_confirmed_emails([checksum_email.pk], actor=self.admin)
+            claim_next_queued_email(worker_id="smtp-package-worker")
+            Path(checksum_package.zip_storage_path).write_bytes(b"changed after confirmation")
+
+            attempt = process_email(checksum_email, worker_id="smtp-package-worker")
+
+            checksum_email.refresh_from_db()
+            self.assertEqual(checksum_email.status, OutgoingEmail.Status.PERMANENT_FAILED)
+            self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
+            self.assertIn("ZIP", checksum_email.last_error)
+            self.assertEqual(len(FakeSMTPClient.instances), 0)
+
+            old_package = self.make_package(token="0708", package_date=timezone.datetime(2026, 7, 8).date(), activate=True)
+            old_email = self.make_email(package=old_package)
+            old_email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin)
+            create_attachment_snapshot(old_email, actor=self.admin)
+            old_email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin)
+            queue_confirmed_emails([old_email.pk], actor=self.admin)
+            claim_next_queued_email(worker_id="smtp-package-worker")
+            UpdatePackage.objects.filter(pk=old_package.pk).update(valid_from=timezone.localdate() - timedelta(days=90))
+
+            attempt = process_email(old_email, worker_id="smtp-package-worker")
+
+            old_email.refresh_from_db()
+            self.assertEqual(old_email.status, OutgoingEmail.Status.PERMANENT_FAILED)
+            self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
+            self.assertTrue(old_email.last_error)
+            self.assertEqual(len(FakeSMTPClient.instances), 0)

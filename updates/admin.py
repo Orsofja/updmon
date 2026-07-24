@@ -149,10 +149,10 @@ class EmailPreparationBatchAdmin(admin.ModelAdmin):
 
 @admin.register(EmailSendAttempt)
 class EmailSendAttemptAdmin(admin.ModelAdmin):
-    list_display = ("email", "attempt_number", "backend", "result", "status_before", "status_after", "started_at", "finished_at")
+    list_display = ("email", "attempt_number", "backend", "result", "smtp_response_code", "status_before", "status_after", "started_at", "finished_at")
     list_filter = ("backend", "result", "can_retry")
-    search_fields = ("email__recipient_email", "smtp_message_id", "sanitized_error", "mime_sha256", "artifact_path")
-    readonly_fields = ("mime_sha256", "artifact_path", "started_at", "finished_at")
+    search_fields = ("email__recipient_email", "smtp_message_id", "smtp_response", "sanitized_error", "mime_sha256", "artifact_path")
+    readonly_fields = ("mime_sha256", "artifact_path", "smtp_response_code", "smtp_response", "started_at", "finished_at")
 
 
 @admin.register(EmailDeliveryEvent)

@@ -557,6 +557,7 @@ class OutgoingEmail(TimeStampedModel):
         QUEUED = "queued", "В очереди"
         SENDING = "sending", "Отправляется"
         SUBMITTED = "submitted", "Обработано backend"
+        SUBMISSION_UNKNOWN = "submission_unknown", "Результат отправки неизвестен"
         DELIVERED = "delivered", "Доставлено"
         TEMPORARY_FAILED = "temporary_failed", "Временная ошибка"
         PERMANENT_FAILED = "permanent_failed", "Постоянная ошибка"
@@ -586,6 +587,7 @@ class OutgoingEmail(TimeStampedModel):
         Status.QUEUED,
         Status.SENDING,
         Status.SUBMITTED,
+        Status.SUBMISSION_UNKNOWN,
         Status.DELIVERED,
         Status.TEMPORARY_FAILED,
         Status.PERMANENT_FAILED,
@@ -666,6 +668,8 @@ class OutgoingEmail(TimeStampedModel):
         if self.status == self.Status.SUBMITTED:
             attempt = self.latest_attempt
             return self.submitted_label_for_backend(attempt.backend if attempt else "")
+        if self.status == self.Status.SUBMISSION_UNKNOWN:
+            return "Результат отправки неизвестен"
         if self.status == self.Status.DELIVERED:
             return "Доставлено"
         return self.get_status_display()
@@ -746,6 +750,7 @@ class EmailSendAttempt(TimeStampedModel):
         SUBMITTED = "submitted", "Сохранено file backend"
         TEMPORARY_FAILED = "temporary_failed", "Временная ошибка"
         PERMANENT_FAILED = "permanent_failed", "Постоянная ошибка"
+        SUBMISSION_UNKNOWN = "submission_unknown", "Результат неизвестен"
 
     email = models.ForeignKey(OutgoingEmail, related_name="send_attempts", on_delete=models.CASCADE)
     attempt_number = models.PositiveIntegerField("попытка")
@@ -757,6 +762,8 @@ class EmailSendAttempt(TimeStampedModel):
     status_before = models.CharField("статус до", max_length=32)
     status_after = models.CharField("статус после", max_length=32)
     smtp_message_id = models.CharField("SMTP message id", max_length=255, blank=True)
+    smtp_response_code = models.PositiveSmallIntegerField("SMTP response code", null=True, blank=True)
+    smtp_response = models.TextField("SMTP response", blank=True)
     sanitized_error = models.TextField("очищенная ошибка", blank=True)
     mime_sha256 = models.CharField("MIME SHA-256", max_length=64, blank=True)
     artifact_path = models.CharField("file artifact", max_length=512, blank=True)

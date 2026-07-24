@@ -1049,10 +1049,10 @@ def communication_email_list(request):
 @require_POST
 def communication_retry_email(request, pk):
     email = get_object_or_404(communication_email_queryset_for_user(request.user), pk=pk)
-    if not (request.user.is_staff or request.user.is_superuser or request.user.has_perm("updates.retry_test_email")):
+    if not (request.user.is_superuser or request.user.has_perm("updates.retry_test_email")):
         raise PermissionDenied("Нет права на повтор письма.")
     try:
-        retry_email(email, actor=request.user)
+        retry_email(email, actor=request.user, acknowledge_unknown_risk=request.POST.get("acknowledge_unknown_risk") == "1")
     except (MailQueueError, ValidationError, PermissionDenied) as exc:
         messages.error(request, str(exc))
     else:

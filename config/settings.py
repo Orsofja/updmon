@@ -12,6 +12,18 @@ EMAIL_FROM_ADDRESS = os.environ.get("EMAIL_FROM_ADDRESS", "baltikon@baltikon.lv"
 EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO", "baltikon@baltikon.lv")
 EMAIL_SENDING_ENABLED = os.environ.get("EMAIL_SENDING_ENABLED", "false").lower() == "true"
 EMAIL_BACKEND_MODE = os.environ.get("EMAIL_BACKEND_MODE", "file").strip().lower()
+EMAIL_SMTP_RECIPIENT_ALLOWLIST = [
+    item.strip().lower()
+    for item in os.environ.get("EMAIL_SMTP_RECIPIENT_ALLOWLIST", "").split(",")
+    if item.strip()
+]
+SMTP_HOST = os.environ.get("SMTP_HOST", "")
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "587") or "587")
+SMTP_USERNAME = os.environ.get("SMTP_USERNAME", "")
+SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
+SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").lower() == "true"
+SMTP_USE_SSL = os.environ.get("SMTP_USE_SSL", "false").lower() == "true"
+SMTP_TIMEOUT = int(os.environ.get("SMTP_TIMEOUT", "20") or "20")
 MAIL_EMERGENCY_STOP = os.environ.get("MAIL_EMERGENCY_STOP", "false").lower() == "true"
 MAIL_FILE_OUTBOX_DIR = os.environ.get("MAIL_FILE_OUTBOX_DIR", "")
 MAIL_MAX_ATTEMPTS = int(os.environ.get("MAIL_MAX_ATTEMPTS", "3"))
