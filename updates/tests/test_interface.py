@@ -1271,7 +1271,8 @@ class InterfaceTests(TestCase):
             xml_distr_no="2445",
             match_status=XmlImport.MatchStatus.MATCHED,
         )
-        for event_date in [date(2026, 1, 1), date(2026, 3, 5), date(2026, 5, 10)]:
+        latest_orange_date = timezone.localdate() - timedelta(days=70)
+        for event_date in [latest_orange_date - timedelta(days=130), latest_orange_date - timedelta(days=60), latest_orange_date]:
             UpdateEvent.objects.create(
                 distr_no="2445",
                 xml_import=xml_import,

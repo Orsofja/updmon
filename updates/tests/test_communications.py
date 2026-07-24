@@ -1,10 +1,12 @@
 import tempfile
 import hashlib
+import json
 import smtplib
 import socket
 import zipfile
 from pathlib import Path
 from datetime import timedelta
+from unittest.mock import patch
 from email import policy
 from email.parser import BytesParser
 
@@ -46,6 +48,7 @@ from updates.models import (
     UpdatePackageFile,
 )
 from updates.update_packages import PackageValidationError, activate_package, create_attachment_snapshot, create_update_package_from_uploads, is_within_mb_limit, mb_to_bytes, package_date_from_token, revoke_package, sha256_file
+from updates.webhooks import constant_time_equals, parse_basic_auth
 from updates.views import scoped_current_distributions
 
 
@@ -1408,6 +1411,367 @@ class DeliveryEventTests(TestCase):
         self.assertNotIn("provider_headers", event.metadata)
         self.assertNotIn("header-marker", str(event.metadata))
         self.assertNotIn(TEST_SMTP_PASSWORD_MARKER, str(UserActionLog.objects.filter(action_type=UserActionLog.ActionType.EMAIL_DELIVERY_EVENT).values_list("metadata", flat=True).first()))
+
+
+class BrevoWebhookEndpointTests(TestCase):
+    webhook_url = reverse("brevo_transactional_webhook")
+    webhook_username = "brevo-webhook-user"
+    webhook_password = "brevo-webhook-password"
+
+    def setUp(self):
+        self.curator_user = get_user_model().objects.create_user(username="webhook-curator", password="password")
+        self.distribution = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Webhook Client",
+            curator_code="16",
+            curator_name="Inna",
+            email="client@example.com",
+        )
+        CuratorAccount.objects.update_or_create(code="16", defaults={"display_name": "Inna", "user": self.curator_user})
+        self.channel = EmailChannel.objects.create(
+            name="Webhook channel",
+            env_prefix="WEBHOOK",
+            is_active=True,
+            from_name="Baltikons",
+            from_email="baltikon@baltikon.lv",
+            reply_to_email="baltikon@baltikon.lv",
+        )
+        template = EmailTemplate.objects.create(
+            name="Webhook template",
+            kind=EmailTemplate.TemplateKind.SOFT_REMINDER,
+            subject="Webhook update",
+            html_body="<p>Hello</p>",
+            text_body="Hello",
+        )
+        self.template_version = template.create_version(created_by=self.curator_user)
+        digest = UpdateDigest.objects.create(
+            title="Webhook digest",
+            update_period="July",
+            html_body="<p>Digest</p>",
+            text_body="Digest",
+            status=UpdateDigest.DigestStatus.ACTIVE,
+        )
+        self.digest_version = digest.create_version(created_by=self.curator_user)
+
+    def auth_header(self, username=None, password=None):
+        import base64
+
+        credentials = f"{username if username is not None else self.webhook_username}:{password if password is not None else self.webhook_password}"
+        return "Basic " + base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+
+    def post_json(self, payload, **extra):
+        headers = {"HTTP_AUTHORIZATION": self.auth_header()}
+        headers.update(extra)
+        return self.client.post(self.webhook_url, data=json.dumps(payload), content_type="application/json", **headers)
+
+    def post_raw_json(self, body, **extra):
+        headers = {"HTTP_AUTHORIZATION": self.auth_header()}
+        headers.update(extra)
+        return self.client.generic("POST", self.webhook_url, data=body, content_type="application/json", **headers)
+
+    def make_submitted_email(self):
+        from updates.email_preparation import create_email_draft
+
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        email = create_email_draft(
+            distribution=self.distribution,
+            recipient_email="client@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.curator_user,
+            preparation_batch=batch,
+        )
+        email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.curator_user)
+        email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.curator_user)
+        email.transition_to(OutgoingEmail.Status.QUEUED, actor=self.curator_user)
+        email.transition_to(OutgoingEmail.Status.SENDING)
+        email.transition_to(OutgoingEmail.Status.SUBMITTED)
+        return email
+
+    def payload(self, email, event="delivered", **overrides):
+        data = {
+            "event": event,
+            "X-Mailin-custom": json.dumps({"correlation_token": email.correlation_token}),
+            "message-id": "provider-message-safe",
+            "event_id": f"provider-event-{event}",
+            "date": timezone.now().isoformat(),
+            "reason": "safe reason",
+        }
+        data.update(overrides)
+        return data
+
+    def enabled_settings(self, **overrides):
+        defaults = {
+            "BREVO_WEBHOOK_ENABLED": True,
+            "BREVO_WEBHOOK_USERNAME": self.webhook_username,
+            "BREVO_WEBHOOK_PASSWORD": self.webhook_password,
+            "BREVO_WEBHOOK_MAX_BODY_BYTES": 65536,
+        }
+        defaults.update(overrides)
+        return override_settings(**defaults)
+
+    def test_endpoint_is_disabled_by_default(self):
+        response = self.client.post(self.webhook_url, data="{}", content_type="application/json")
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_basic_auth_required_and_safe_for_missing_malformed_and_wrong_credentials(self):
+        import base64
+
+        with self.enabled_settings():
+            missing = self.client.post(self.webhook_url, data="{}", content_type="application/json")
+            malformed = self.client.post(self.webhook_url, data="{}", content_type="application/json", HTTP_AUTHORIZATION="Basic not-base64")
+            unknown_scheme = self.client.post(self.webhook_url, data="{}", content_type="application/json", HTTP_AUTHORIZATION=self.auth_header().replace("Basic", "Bearer", 1))
+            extra_parts = self.client.post(self.webhook_url, data="{}", content_type="application/json", HTTP_AUTHORIZATION=self.auth_header() + " extra")
+            invalid_utf8 = self.client.post(self.webhook_url, data="{}", content_type="application/json", HTTP_AUTHORIZATION="Basic " + base64.b64encode(b"\xff\xfe").decode("ascii"))
+            wrong_user = self.client.post(self.webhook_url, data="{}", content_type="application/json", HTTP_AUTHORIZATION=self.auth_header(username="other"))
+            wrong_password = self.client.post(self.webhook_url, data="{}", content_type="application/json", HTTP_AUTHORIZATION=self.auth_header(password="other"))
+
+        responses = [missing, malformed, unknown_scheme, extra_parts, invalid_utf8, wrong_user, wrong_password]
+        self.assertTrue(all(response.status_code == 401 for response in responses))
+        self.assertEqual({response.content for response in responses}, {b"Unauthorized"})
+
+    def test_empty_or_invalid_webhook_credentials_keep_endpoint_closed(self):
+        with self.enabled_settings(BREVO_WEBHOOK_USERNAME="", BREVO_WEBHOOK_PASSWORD=""):
+            empty = self.client.post(self.webhook_url, data="{}", content_type="application/json", HTTP_AUTHORIZATION="Basic Og==")
+        with self.enabled_settings(BREVO_WEBHOOK_USERNAME="user:with-colon", BREVO_WEBHOOK_PASSWORD=self.webhook_password):
+            colon_username = self.client.post(self.webhook_url, data="{}", content_type="application/json", HTTP_AUTHORIZATION=self.auth_header(username="user:with-colon"))
+
+        self.assertEqual(empty.status_code, 401)
+        self.assertEqual(colon_username.status_code, 401)
+
+    def test_constant_time_helper(self):
+        self.assertTrue(constant_time_equals("same", "same"))
+        self.assertFalse(constant_time_equals("same", "other"))
+        self.assertFalse(constant_time_equals("", "other"))
+        self.assertIsNone(parse_basic_auth("Bearer value"))
+        self.assertIsNone(parse_basic_auth("Basic value extra"))
+
+    def test_http_method_and_content_type_validation(self):
+        with self.enabled_settings():
+            get_response = self.client.get(self.webhook_url, HTTP_AUTHORIZATION=self.auth_header())
+            bad_content_type = self.client.post(self.webhook_url, data="{}", content_type="text/plain", HTTP_AUTHORIZATION=self.auth_header())
+            json_with_charset = self.client.post(self.webhook_url, data=json.dumps({"event": "opened"}), content_type="application/json; charset=utf-8", HTTP_AUTHORIZATION=self.auth_header())
+
+        self.assertEqual(get_response.status_code, 405)
+        self.assertEqual(bad_content_type.status_code, 415)
+        self.assertEqual(json_with_charset.status_code, 200)
+
+    def test_body_validation(self):
+        with self.enabled_settings(BREVO_WEBHOOK_MAX_BODY_BYTES=16):
+            empty = self.post_raw_json(b"")
+            too_large = self.client.post(self.webhook_url, data=json.dumps({"event": "delivered", "padding": "x" * 100}), content_type="application/json", HTTP_AUTHORIZATION=self.auth_header())
+            with patch("updates.webhooks.json.loads") as mocked_loads:
+                declared_too_large = self.client.generic("POST", self.webhook_url, data=b"{}", content_type="application/json", CONTENT_LENGTH="1024", HTTP_AUTHORIZATION=self.auth_header())
+        with self.enabled_settings():
+            invalid_json = self.client.post(self.webhook_url, data="{not-json", content_type="application/json", HTTP_AUTHORIZATION=self.auth_header())
+            array_json = self.client.post(self.webhook_url, data=json.dumps([]), content_type="application/json", HTTP_AUTHORIZATION=self.auth_header())
+            missing_event = self.client.post(self.webhook_url, data=json.dumps({"reason": "safe"}), content_type="application/json", HTTP_AUTHORIZATION=self.auth_header())
+
+        self.assertEqual(empty.status_code, 400)
+        self.assertEqual(too_large.status_code, 413)
+        self.assertEqual(declared_too_large.status_code, 413)
+        mocked_loads.assert_not_called()
+        self.assertEqual(invalid_json.status_code, 400)
+        self.assertEqual(array_json.status_code, 400)
+        self.assertEqual(missing_event.status_code, 400)
+
+    def test_supported_events_are_accepted_and_processed(self):
+        expected = {
+            "delivered": OutgoingEmail.DeliveryStatus.DELIVERED,
+            "soft_bounce": OutgoingEmail.DeliveryStatus.DELAYED,
+            "deferred": OutgoingEmail.DeliveryStatus.DELAYED,
+            "hard_bounce": OutgoingEmail.DeliveryStatus.HARD_BOUNCED,
+            "invalid_email": OutgoingEmail.DeliveryStatus.INVALID,
+            "blocked": OutgoingEmail.DeliveryStatus.BLOCKED,
+            "spam": OutgoingEmail.DeliveryStatus.COMPLAINED,
+            "error": OutgoingEmail.DeliveryStatus.DELAYED,
+        }
+        with self.enabled_settings():
+            for event_type, status in expected.items():
+                email = self.make_submitted_email()
+                response = self.post_json(self.payload(email, event_type, event_id=f"{event_type}-{email.pk}"))
+                email.refresh_from_db()
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(email.delivery_status, status)
+
+    def test_duplicate_event_returns_200_without_duplicate_history(self):
+        email = self.make_submitted_email()
+        payload = self.payload(email, "delivered")
+
+        with self.enabled_settings():
+            first = self.post_json(payload)
+            second = self.post_json(payload)
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(EmailDeliveryEvent.objects.count(), 1)
+
+    def test_unknown_token_returns_200_and_creates_unmatched_event_only(self):
+        email = self.make_submitted_email()
+        payload = self.payload(email, "delivered")
+        payload["X-Mailin-custom"] = json.dumps({"correlation_token": "unknown-token"})
+        payload["email"] = email.recipient_email
+        payload["subject"] = email.subject_snapshot
+        payload["message-id"] = "provider-message-safe"
+
+        with self.enabled_settings():
+            response = self.post_json(payload)
+        email.refresh_from_db()
+        event = EmailDeliveryEvent.objects.get()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(event.email)
+        self.assertEqual(event.match_status, EmailDeliveryEvent.MatchStatus.UNMATCHED)
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.PENDING)
+
+    def test_alternative_payload_fields_do_not_match_messages(self):
+        email = self.make_submitted_email()
+        payload = {
+            "event": "delivered",
+            "correlation_token": email.correlation_token,
+            "message-id": "provider-message-safe",
+            "event_id": "top-level-token-ignored",
+            "email": email.recipient_email,
+            "subject": email.subject_snapshot,
+            "reason": "safe reason",
+        }
+
+        with self.enabled_settings():
+            response = self.post_json(payload)
+        email.refresh_from_db()
+        event = EmailDeliveryEvent.objects.get()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(event.email)
+        self.assertEqual(event.match_status, EmailDeliveryEvent.MatchStatus.UNMATCHED)
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.PENDING)
+
+    def test_x_mailin_custom_must_be_limited_expected_string(self):
+        email = self.make_submitted_email()
+        bad_values = [
+            {"correlation_token": email.correlation_token},
+            "not-json",
+            json.dumps([]),
+            json.dumps({"correlation_token": ""}),
+            json.dumps({"correlation_token": "x" * 129}),
+            json.dumps({"correlation_token": email.correlation_token}) + ("x" * 600),
+        ]
+
+        with self.enabled_settings():
+            for index, bad_value in enumerate(bad_values):
+                payload = self.payload(email, "delivered", event_id=f"bad-custom-{index}")
+                payload["X-Mailin-custom"] = bad_value
+                response = self.post_json(payload)
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(EmailDeliveryEvent.objects.count(), 0)
+
+    def test_old_message_without_token_is_not_matched_by_message_id(self):
+        email = self.make_submitted_email()
+        OutgoingEmail.objects.filter(pk=email.pk).update(correlation_token="")
+        payload = {
+            "event": "delivered",
+            "message-id": "provider-message-safe",
+            "event_id": "old-message-no-token",
+            "email": email.recipient_email,
+            "subject": email.subject_snapshot,
+            "reason": "safe reason",
+        }
+
+        with self.enabled_settings():
+            response = self.post_json(payload)
+        email.refresh_from_db()
+        event = EmailDeliveryEvent.objects.get()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(event.email)
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.PENDING)
+
+    def test_marketing_and_unknown_events_return_200_without_history(self):
+        email = self.make_submitted_email()
+        with self.enabled_settings():
+            for event_type in ["opened", "unique_opened", "click", "unsubscribed", "profile_updated"]:
+                response = self.post_json(self.payload(email, event_type, event_id=f"ignored-{event_type}"))
+                self.assertEqual(response.status_code, 200)
+
+        email.refresh_from_db()
+        self.assertEqual(EmailDeliveryEvent.objects.count(), 0)
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.PENDING)
+
+    @override_settings(SMTP_USERNAME=TEST_SMTP_USERNAME, SMTP_PASSWORD=TEST_SMTP_PASSWORD_MARKER)
+    def test_extra_fields_and_long_values_are_safely_ignored_or_sanitized(self):
+        email = self.make_submitted_email()
+        payload = self.payload(
+            email,
+            "hard_bounce",
+            reason=f"{TEST_SMTP_USERNAME} {TEST_SMTP_PASSWORD_MARKER} client@example.com 192.0.2.20 " + ("x" * 1500),
+            provider_headers={"auth_header_marker": "redacted"},
+            ip="203.0.113.10",
+        )
+
+        with self.enabled_settings():
+            response = self.post_json(payload)
+        event = EmailDeliveryEvent.objects.get()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertLessEqual(len(event.reason), 1000)
+        self.assertNotIn(TEST_SMTP_USERNAME, event.reason)
+        self.assertNotIn(TEST_SMTP_PASSWORD_MARKER, event.reason)
+        self.assertNotIn("client@example.com", event.reason)
+        self.assertNotIn("192.0.2.20", event.reason)
+        self.assertNotIn("provider_headers", event.metadata)
+        self.assertNotIn("203.0.113.10", str(event.metadata))
+
+    def test_internal_error_returns_safe_500(self):
+        email = self.make_submitted_email()
+        self.client.raise_request_exception = False
+
+        with self.enabled_settings():
+            with patch("updates.webhooks.process_brevo_delivery_event", side_effect=RuntimeError("internal safe error")):
+                response = self.post_json(self.payload(email, "delivered"))
+
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn(self.webhook_password.encode("utf-8"), response.content)
+        self.assertNotIn(email.correlation_token.encode("utf-8"), response.content)
+        self.assertLessEqual(len(response.content), 64)
+
+    def test_local_acceptance_payloads(self):
+        delivered_email = self.make_submitted_email()
+        sequence_email = self.make_submitted_email()
+        hard_bounce_email = self.make_submitted_email()
+        unknown_payload = self.payload(delivered_email, "delivered", event_id="unknown-local")
+        unknown_payload["X-Mailin-custom"] = json.dumps({"correlation_token": "unknown-local-token"})
+
+        with self.enabled_settings():
+            delivered = self.post_json(self.payload(delivered_email, "delivered", event_id="local-delivered"))
+            repeated = self.post_json(self.payload(delivered_email, "delivered", event_id="local-delivered"))
+            deferred = self.post_json(self.payload(sequence_email, "deferred", event_id="local-deferred"))
+            delivered_after_deferred = self.post_json(self.payload(sequence_email, "delivered", event_id="local-delivered-after-deferred"))
+            hard_bounce = self.post_json(self.payload(hard_bounce_email, "hard_bounce", event_id="local-hard-bounce"))
+            unknown = self.post_json(unknown_payload)
+            marketing = self.post_json(self.payload(delivered_email, "opened", event_id="local-opened"))
+            wrong_auth = self.client.post(
+                self.webhook_url,
+                data=json.dumps(self.payload(delivered_email, "delivered", event_id="wrong-auth")),
+                content_type="application/json",
+                HTTP_AUTHORIZATION=self.auth_header(password="wrong"),
+            )
+        with self.enabled_settings(BREVO_WEBHOOK_MAX_BODY_BYTES=16):
+            too_large = self.client.post(self.webhook_url, data=json.dumps({"event": "delivered", "padding": "x" * 100}), content_type="application/json", HTTP_AUTHORIZATION=self.auth_header())
+        self.client.raise_request_exception = False
+        with self.enabled_settings():
+            with patch("updates.webhooks.process_brevo_delivery_event", side_effect=RuntimeError("safe")):
+                internal_error = self.post_json(self.payload(delivered_email, "delivered", event_id="local-internal-error"))
+
+        sequence_email.refresh_from_db()
+        self.assertEqual(
+            [delivered.status_code, repeated.status_code, deferred.status_code, delivered_after_deferred.status_code, hard_bounce.status_code, unknown.status_code, marketing.status_code, wrong_auth.status_code, too_large.status_code, internal_error.status_code],
+            [200, 200, 200, 200, 200, 200, 200, 401, 413, 500],
+        )
+        self.assertEqual(sequence_email.delivery_status, OutgoingEmail.DeliveryStatus.DELIVERED)
+        self.assertEqual(EmailDeliveryEvent.objects.filter(match_status=EmailDeliveryEvent.MatchStatus.UNMATCHED).count(), 1)
 
 
 class UpdatePackageTests(TestCase):

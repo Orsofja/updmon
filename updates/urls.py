@@ -1,8 +1,10 @@
 from django.urls import path
 
 from . import views
+from .webhooks import brevo_transactional_webhook
 
 urlpatterns = [
+    path("webhooks/brevo/transactional/", brevo_transactional_webhook, name="brevo_transactional_webhook"),
     path("", views.dashboard, name="dashboard"),
     path("distributions/", views.distribution_list, name="distribution_list"),
     path("distributions/new/", views.distribution_create, name="distribution_create"),
