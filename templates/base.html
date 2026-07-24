@@ -373,6 +373,22 @@
         .email-mobile-card { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); padding: var(--space-3); display: grid; gap: var(--space-3); }
         .email-mobile-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
         .email-mobile-head .badge { flex: 0 0 auto; max-width: 45%; white-space: normal; text-align: right; }
+        .editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--space-4); align-items: start; }
+        .editor-toolbar { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2); border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--surface-soft); }
+        .editor-toolbar button { min-height: 34px; padding: 4px 9px; font-weight: 400; background: #fff; color: var(--text); border: 1px solid var(--border); }
+        .rich-editor { min-height: 260px; padding: var(--space-3); border: 1px solid var(--border); border-radius: 0 0 var(--radius-md) var(--radius-md); background: #fff; overflow-wrap: anywhere; }
+        .rich-editor:focus { outline: 2px solid rgba(29, 78, 216, .24); outline-offset: 2px; }
+        .rich-editor h2 { font-size: 18px; margin: 0 0 var(--space-2); }
+        .source-html-toggle { margin-top: var(--space-3); }
+        .source-html-panel { display: none; }
+        .source-html-panel.is-open { display: block; }
+        .variables-panel { position: sticky; top: var(--space-4); display: grid; gap: var(--space-3); }
+        .variable-item { border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-3); background: #fff; display: grid; gap: 6px; }
+        .variable-token { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: var(--font-xs); color: var(--primary); overflow-wrap: anywhere; }
+        .version-list { display: grid; gap: var(--space-3); }
+        .version-card { border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-3); background: #fff; }
+        .preview-box { border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-3); background: #fff; }
+        .diff-box { white-space: pre-wrap; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: var(--font-xs); background: #F8FAFC; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2); }
         .desktop-th { display: inline; }
         .mobile-th { display: none; }
         .stacked-th { line-height: 1.05; }
@@ -635,6 +651,8 @@
             .email-mobile-card .button-row button { width: 100%; }
             .email-copy-toolbar { align-items: stretch; flex-direction: column; }
             .email-copy-toolbar .button { width: 100%; }
+            .editor-layout { grid-template-columns: 1fr; }
+            .variables-panel { position: static; }
             .desktop-table { display: none; }
             .mobile-card-list { display: flex; flex-direction: column; gap: var(--space-3); }
             .bar-list-row { gap: var(--space-2); }
@@ -688,12 +706,18 @@
                 <a class="nav-link {% if request.resolver_match.url_name == 'action_log' %}is-active{% endif %}" href="{% url 'action_log' %}">Журнал действий</a>
             </div>
             <div class="nav-group">
+                <p class="nav-title">Коммуникации</p>
+                <a class="nav-link {% if request.resolver_match.url_name == 'communication_email_list' %}is-active{% endif %}" href="{% url 'communication_email_list' %}">Журнал писем</a>
+                {% if perms.updates.manage_email_templates %}
+                    <a class="nav-link {% if request.resolver_match.url_name == 'email_template_list' or request.resolver_match.url_name == 'email_template_create' or request.resolver_match.url_name == 'email_template_detail' or request.resolver_match.url_name == 'email_template_version_detail' %}is-active{% endif %}" href="{% url 'email_template_list' %}">Шаблоны писем</a>
+                {% endif %}
+                <a class="nav-link {% if request.resolver_match.url_name == 'update_package_list' or request.resolver_match.url_name == 'update_package_detail' or request.resolver_match.url_name == 'update_package_upload' %}is-active{% endif %}" href="{% url 'update_package_list' %}">Комплекты пополнения</a>
+            </div>
+            <div class="nav-group">
                 <p class="nav-title">Данные</p>
                 <a class="nav-link {% if request.resolver_match.url_name == 'excel_import' %}is-active{% endif %}" href="{% url 'excel_import' %}">Импорт Excel</a>
                 <a class="nav-link {% if request.resolver_match.url_name == 'xml_import' %}is-active{% endif %}" href="{% url 'xml_import' %}">Импорт XML</a>
                 <a class="nav-link {% if request.resolver_match.url_name == 'import_log' %}is-active{% endif %}" href="{% url 'import_log' %}">Журнал импортов</a>
-                <a class="nav-link {% if request.resolver_match.url_name == 'communication_email_list' %}is-active{% endif %}" href="{% url 'communication_email_list' %}">Журнал писем</a>
-                <a class="nav-link {% if request.resolver_match.url_name == 'update_package_list' or request.resolver_match.url_name == 'update_package_detail' or request.resolver_match.url_name == 'update_package_upload' %}is-active{% endif %}" href="{% url 'update_package_list' %}">Комплекты пополнения</a>
             </div>
             <div class="nav-group">
                 <p class="nav-title">Настройки</p>

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}Шаблоны писем{% endblock %}
+{% block page_title %}Шаблоны писем{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>Шаблоны писем</h1>
+        <p>Рабочие черновики и опубликованные версии писем для подготовки коммуникаций с клиентами.</p>
+    </div>
+    <a class="button primary" href="{% url 'email_template_create' %}">Новый шаблон</a>
+</div>
+
+<div class="panel">
+    {% if rows %}
+        <div class="table-shell">
+            <table class="compact-table">
+                <thead>
+                    <tr>
+                        <th>Шаблон</th>
+                        <th>Тип</th>
+                        <th>Доступность</th>
+                        <th>Версий</th>
+                        <th>Текущая версия</th>
+                        <th>Действие</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                        <tr>
+                            <td><a class="table-link" href="{% url 'email_template_detail' row.template.pk %}">{{ row.template.name }}</a></td>
+                            <td>{{ row.template.get_kind_display }}</td>
+                            <td>
+                                {% if row.available %}
+                                    <span class="status-badge green"><span class="status-dot"></span>Доступен</span>
+                                {% elif not row.template.is_active %}
+                                    <span class="status-badge gray"><span class="status-dot"></span>Выключен</span>
+                                {% else %}
+                                    <span class="status-badge yellow"><span class="status-dot"></span>Не опубликован</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ row.version_count }}</td>
+                            <td>{% if row.latest %}v{{ row.latest.version_number }} от {{ row.latest.created_at|date:"d.m.Y H:i" }}{% else %}-{% endif %}</td>
+                            <td><a class="button secondary compact" href="{% url 'email_template_detail' row.template.pk %}">Открыть</a></td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <div class="empty-state compact">
+            <h2>Шаблоны пока не созданы</h2>
+            <p>Создайте черновик и опубликуйте первую версию, чтобы шаблон стал доступен при подготовке писем.</p>
+        </div>
+    {% endif %}
+</div>
+{% endblock %}

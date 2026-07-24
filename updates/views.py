@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import difflib
 from collections import defaultdict
 from datetime import timedelta
 from urllib.parse import urlencode
@@ -12,6 +13,7 @@ from django.contrib.auth.decorators import login_required, user_passes_test
 from django.conf import settings
 from django.core.paginator import Paginator
 from django.core.exceptions import PermissionDenied, TooManyFilesSent, ValidationError
+from django.db import transaction
 from django.db.models import Count
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
@@ -25,16 +27,20 @@ from .action_log import log_user_action
 from .client_services import link_placeholder_to_existing_client, save_client_distribution_form, split_merged_distribution_into_existing_client
 from .excel_importer import import_excel_content
 from .email_preparation import (
+    ALLOWED_TEMPLATE_VARIABLES,
     accessible_distributions_for_user,
     create_email_draft,
+    html_to_plain_text,
     parse_email_addresses,
     recommended_template_kind,
     render_email_snapshot,
+    render_template_text,
     sanitize_html,
     snapshot_fingerprint,
+    validate_template_variables,
 )
 from .email_queue import MailQueueError, queue_confirmed_emails, retry_email, validate_safe_mail_configuration
-from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdatePackageUploadForm, XmlImportForm
+from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, EmailTemplateDraftForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdatePackageUploadForm, XmlImportForm
 from .importers import import_xml_content
 from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity, calculate_regularity_from_dates
@@ -690,14 +696,334 @@ def email_items(value: str) -> list[dict]:
 
 def latest_template_version(template: EmailTemplate, user=None) -> EmailTemplateVersion:
     version = template.versions.order_by("-version_number").first()
-    return version or template.create_version(created_by=user)
+    if version is None:
+        raise ValidationError("У шаблона нет опубликованной версии.")
+    return version
 
 
 def latest_digest_version(digest: UpdateDigest | None, user=None):
     if digest is None:
         return None
     version = digest.versions.order_by("-version_number").first()
-    return version or digest.create_version(created_by=user)
+    if version is None:
+        raise ValidationError("У обзора обновлений нет опубликованной версии.")
+    return version
+
+
+def can_manage_email_templates(user) -> bool:
+    return bool(user.is_authenticated and (user.is_superuser or user.has_perm("updates.manage_email_templates")))
+
+
+def require_email_template_manager(user) -> bool:
+    if can_manage_email_templates(user):
+        return True
+    raise PermissionDenied("Нет доступа к управлению шаблонами писем.")
+
+
+TEMPLATE_VARIABLE_INFO = [
+    {
+        "name": "Клиент",
+        "variable": "client_name",
+        "description": "Название клиента из карточки.",
+        "example": "Baltikons SIA",
+    },
+    {
+        "name": "Distr no.",
+        "variable": "distribution_no",
+        "description": "Номер сопровождаемого дистрибутива.",
+        "example": "1445",
+    },
+    {
+        "name": "Последнее обновление",
+        "variable": "last_update_date",
+        "description": "Дата последнего корректного обновления.",
+        "example": "20.07.2026",
+    },
+    {
+        "name": "Дней прошло",
+        "variable": "days_since_update",
+        "description": "Количество дней без обновления.",
+        "example": "78",
+    },
+    {
+        "name": "Куратор",
+        "variable": "curator_name",
+        "description": "Имя ответственного куратора.",
+        "example": "Tatjana",
+    },
+    {
+        "name": "E-mail куратора",
+        "variable": "curator_email",
+        "description": "Рабочий e-mail куратора.",
+        "example": "curator@example.lv",
+    },
+    {
+        "name": "Телефон куратора",
+        "variable": "curator_phone",
+        "description": "Рабочий телефон куратора.",
+        "example": "+371 20000000",
+    },
+    {
+        "name": "Должность",
+        "variable": "curator_position",
+        "description": "Должность куратора для подписи.",
+        "example": "консультант",
+    },
+    {
+        "name": "Подпись",
+        "variable": "curator_signature",
+        "description": "Готовая подпись куратора.",
+        "example": "С уважением, Tatjana",
+    },
+    {
+        "name": "Обзор обновлений",
+        "variable": "latest_update_digest",
+        "description": "Выбранный опубликованный обзор обновлений.",
+        "example": "Краткий обзор изменений",
+    },
+    {
+        "name": "Комплект",
+        "variable": "package_title",
+        "description": "Название выбранного комплекта пополнения.",
+        "example": "Комплект 06.07",
+    },
+    {
+        "name": "Дата комплекта",
+        "variable": "package_date",
+        "description": "Дата актуальности комплекта.",
+        "example": "06.07.2026",
+    },
+]
+
+
+SYNTHETIC_TEMPLATE_CONTEXT = {
+    "client_name": "Тестовый клиент",
+    "distribution_no": "1445",
+    "last_update_date": "20.07.2026",
+    "days_since_update": "78",
+    "curator_name": "Куратор",
+    "curator_email": "curator@example.lv",
+    "curator_phone": "+371 20000000",
+    "curator_position": "консультант",
+    "curator_signature": "С уважением, Куратор",
+    "latest_update_digest": "<p>Краткий обзор обновлений.</p>",
+    "package_title": "Комплект пополнения",
+    "package_date": "06.07.2026",
+}
+
+
+def template_used_variables(*texts: str) -> list[str]:
+    found = set()
+    for text in texts:
+        for variable in re.findall(r"{{\s*([A-Za-z_][A-Za-z0-9_]*)\s*}}", text or ""):
+            if variable in ALLOWED_TEMPLATE_VARIABLES:
+                found.add(variable)
+    return sorted(found)
+
+
+def render_template_preview_payload(template: EmailTemplate) -> dict:
+    subject = render_template_text(template.subject, SYNTHETIC_TEMPLATE_CONTEXT, html=False)
+    html_body = render_template_text(template.html_body, SYNTHETIC_TEMPLATE_CONTEXT, html=True)
+    text_body = render_template_text(template.text_body or html_body, SYNTHETIC_TEMPLATE_CONTEXT, html=False)
+    return {"subject": subject, "html": html_body, "text": text_body}
+
+
+def template_content_matches_version(template: EmailTemplate, version: EmailTemplateVersion | None) -> bool:
+    if version is None:
+        return False
+    return (
+        template.subject == version.subject
+        and template.html_body == version.html_body
+        and template.text_body == version.text_body
+    )
+
+
+def template_version_changes(template: EmailTemplate, version: EmailTemplateVersion | None) -> list[dict]:
+    if version is None:
+        return [{"field": "Все поля", "summary": "Это первая опубликованная версия шаблона."}]
+    fields = [
+        ("Тема", version.subject, template.subject),
+        ("HTML", version.html_body, template.html_body),
+        ("Текст", version.text_body, template.text_body),
+    ]
+    changes = []
+    for label, old, new in fields:
+        if old != new:
+            diff = list(difflib.unified_diff(
+                (old or "").splitlines(),
+                (new or "").splitlines(),
+                fromfile="предыдущая версия",
+                tofile="черновик",
+                lineterm="",
+            ))
+            changes.append({"field": label, "summary": "\n".join(diff[:80])})
+    return changes
+
+
+def publish_email_template_version(template_id: int, user) -> EmailTemplateVersion:
+    with transaction.atomic():
+        template = EmailTemplate.objects.select_for_update().get(pk=template_id)
+        validate_template_variables(template.subject, template.html_body, template.text_body)
+        latest = template.versions.order_by("-version_number").first()
+        if template_content_matches_version(template, latest):
+            raise ValidationError("Черновик полностью совпадает с текущей опубликованной версией.")
+        return template.create_version(created_by=user)
+
+
+@login_required
+@user_passes_test(require_email_template_manager)
+def email_template_list(request):
+    templates = (
+        EmailTemplate.objects.annotate(version_count=Count("versions"))
+        .prefetch_related("versions")
+        .order_by("kind", "name")
+    )
+    rows = []
+    for template in templates:
+        latest = template.versions.order_by("-version_number").first()
+        rows.append(
+            {
+                "template": template,
+                "latest": latest,
+                "available": template.is_active and latest is not None,
+                "version_count": template.version_count,
+            }
+        )
+    return render(request, "updates/email_template_list.html", {"rows": rows})
+
+
+@login_required
+@user_passes_test(require_email_template_manager)
+def email_template_create(request):
+    form = EmailTemplateDraftForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        template = form.save(commit=False)
+        template.created_by = request.user
+        template.save()
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.TEMPLATE_CHANGED,
+            title="Сохранен черновик шаблона письма",
+            metadata={"template_id": template.pk, "operation": "draft_created"},
+        )
+        messages.success(request, "Черновик шаблона сохранен. Чтобы он стал доступен для писем, опубликуйте версию.")
+        return redirect("email_template_detail", pk=template.pk)
+    return render(
+        request,
+        "updates/email_template_form.html",
+        {
+            "form": form,
+            "template": None,
+            "variables": TEMPLATE_VARIABLE_INFO,
+            "preview": None,
+            "used_variables": [],
+            "changes": [],
+            "latest_version": None,
+        },
+    )
+
+
+@login_required
+@user_passes_test(require_email_template_manager)
+def email_template_detail(request, pk):
+    template = get_object_or_404(EmailTemplate.objects.prefetch_related("versions"), pk=pk)
+    latest_version = template.versions.order_by("-version_number").first()
+    preview = None
+    changes = template_version_changes(template, latest_version)
+    used_variables = template_used_variables(template.subject, template.html_body, template.text_body)
+
+    if request.method == "POST":
+        action = request.POST.get("template_action", "save")
+        if action == "publish":
+            try:
+                preview = render_template_preview_payload(template)
+                version = publish_email_template_version(template.pk, request.user)
+            except ValidationError as exc:
+                messages.error(request, "; ".join(exc.messages))
+            else:
+                log_user_action(
+                    actor=request.user,
+                    action_type=UserActionLog.ActionType.TEMPLATE_CHANGED,
+                    title="Опубликована версия шаблона письма",
+                    metadata={"template_id": template.pk, "version_id": version.pk, "version_number": version.version_number},
+                )
+                messages.success(request, f"Опубликована версия {version.version_number}.")
+                return redirect("email_template_detail", pk=template.pk)
+            form = EmailTemplateDraftForm(instance=template)
+        else:
+            form = EmailTemplateDraftForm(request.POST, instance=template)
+            if form.is_valid():
+                form.save()
+                log_user_action(
+                    actor=request.user,
+                    action_type=UserActionLog.ActionType.TEMPLATE_CHANGED,
+                    title="Сохранен черновик шаблона письма",
+                    metadata={"template_id": template.pk, "operation": "draft_saved"},
+                )
+                messages.success(request, "Черновик сохранен. Опубликованные версии и уже подготовленные письма не изменились.")
+                return redirect("email_template_detail", pk=template.pk)
+    else:
+        form = EmailTemplateDraftForm(instance=template)
+
+    try:
+        preview = preview or render_template_preview_payload(template)
+    except ValidationError:
+        preview = None
+    template.refresh_from_db()
+    latest_version = template.versions.order_by("-version_number").first()
+    changes = template_version_changes(template, latest_version)
+    used_variables = template_used_variables(template.subject, template.html_body, template.text_body)
+    return render(
+        request,
+        "updates/email_template_form.html",
+        {
+            "form": form,
+            "template": template,
+            "variables": TEMPLATE_VARIABLE_INFO,
+            "preview": preview,
+            "used_variables": used_variables,
+            "changes": changes,
+            "latest_version": latest_version,
+            "versions": template.versions.order_by("-version_number"),
+        },
+    )
+
+
+@login_required
+@user_passes_test(require_email_template_manager)
+def email_template_version_detail(request, pk, version_number):
+    template = get_object_or_404(EmailTemplate, pk=pk)
+    version = get_object_or_404(EmailTemplateVersion, template=template, version_number=version_number)
+    latest = template.versions.order_by("-version_number").first()
+    return render(
+        request,
+        "updates/email_template_version_detail.html",
+        {
+            "template": template,
+            "version": version,
+            "is_latest": latest and latest.pk == version.pk,
+        },
+    )
+
+
+@login_required
+@user_passes_test(require_email_template_manager)
+@require_POST
+def email_template_use_version_as_draft(request, pk, version_number):
+    template = get_object_or_404(EmailTemplate, pk=pk)
+    version = get_object_or_404(EmailTemplateVersion, template=template, version_number=version_number)
+    template.subject = version.subject
+    template.html_body = version.html_body
+    template.text_body = version.text_body
+    template.save(update_fields=["subject", "html_body", "text_body", "updated_at"])
+    log_user_action(
+        actor=request.user,
+        action_type=UserActionLog.ActionType.TEMPLATE_CHANGED,
+        title="Черновик шаблона создан из опубликованной версии",
+        metadata={"template_id": template.pk, "version_id": version.pk, "version_number": version.version_number},
+    )
+    messages.success(request, f"Черновик обновлен содержимым версии {version.version_number}.")
+    return redirect("email_template_detail", pk=template.pk)
 
 
 def communication_distribution_ids_from_request(request) -> list[int]:
@@ -759,11 +1085,11 @@ def communication_prepare(request):
         )
 
     initial_template_kind = max(recommended_counts, key=recommended_counts.get) if recommended_counts else EmailTemplate.TemplateKind.SOFT_REMINDER
-    initial_template = EmailTemplate.objects.filter(is_active=True, kind=initial_template_kind).order_by("name").first()
+    initial_template = EmailTemplate.objects.filter(is_active=True, kind=initial_template_kind, versions__isnull=False).distinct().order_by("name").first()
     if initial_template is None:
-        initial_template = EmailTemplate.objects.filter(is_active=True).order_by("kind", "name").first()
+        initial_template = EmailTemplate.objects.filter(is_active=True, versions__isnull=False).distinct().order_by("kind", "name").first()
     initial_channel = EmailChannel.objects.filter(is_active=True).order_by("name").first()
-    initial_digest = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE).order_by("-updated_at").first()
+    initial_digest = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE, versions__isnull=False).distinct().order_by("-updated_at").first()
     initial_package = active_email_package()
 
     if request.method == "POST" and request.POST.get("prepare_action") == "create":
@@ -781,38 +1107,42 @@ def communication_prepare(request):
             if manual_template and early_manual and not form.cleaned_data.get("manual_update_reason"):
                 form.add_error("manual_update_reason", "Для выбора файлового шаблона раньше 90 дней укажите причину.")
             else:
-                template_version = latest_template_version(form.cleaned_data["template"], request.user)
-                digest_version = latest_digest_version(form.cleaned_data.get("digest"), request.user)
-                batch = EmailPreparationBatch.objects.create(created_by=request.user, note=f"Подготовлено писем: {len(selected_pairs)}")
-                created_emails = []
-                for distribution, address in selected_pairs:
-                    email = create_email_draft(
-                        distribution=distribution,
-                        recipient_email=address,
-                        template_version=template_version,
-                        digest_version=digest_version,
-                        channel=form.cleaned_data["channel"],
-                        created_by=request.user,
-                        preparation_batch=batch,
-                        package=form.cleaned_data.get("package"),
-                    )
-                    created_emails.append(email)
+                try:
+                    template_version = latest_template_version(form.cleaned_data["template"], request.user)
+                    digest_version = latest_digest_version(form.cleaned_data.get("digest"), request.user)
+                except ValidationError as exc:
+                    form.add_error(None, exc)
+                else:
+                    batch = EmailPreparationBatch.objects.create(created_by=request.user, note=f"Подготовлено писем: {len(selected_pairs)}")
+                    created_emails = []
+                    for distribution, address in selected_pairs:
+                        email = create_email_draft(
+                            distribution=distribution,
+                            recipient_email=address,
+                            template_version=template_version,
+                            digest_version=digest_version,
+                            channel=form.cleaned_data["channel"],
+                            created_by=request.user,
+                            preparation_batch=batch,
+                            package=form.cleaned_data.get("package"),
+                        )
+                        created_emails.append(email)
+                        log_user_action(
+                            actor=request.user,
+                            action_type=UserActionLog.ActionType.EMAIL_DRAFT_CREATED,
+                            title="Создан черновик письма",
+                            distribution=distribution,
+                            metadata={"email_id": email.pk, "batch_id": batch.pk},
+                        )
                     log_user_action(
                         actor=request.user,
                         action_type=UserActionLog.ActionType.EMAIL_DRAFT_CREATED,
-                        title="Создан черновик письма",
-                        distribution=distribution,
-                        metadata={"email_id": email.pk, "batch_id": batch.pk},
+                        title="Начата подготовка писем",
+                        description=f"Создано черновиков: {len(created_emails)}",
+                        metadata={"batch_id": batch.pk, "count": len(created_emails)},
                     )
-                log_user_action(
-                    actor=request.user,
-                    action_type=UserActionLog.ActionType.EMAIL_DRAFT_CREATED,
-                    title="Начата подготовка писем",
-                    description=f"Создано черновиков: {len(created_emails)}",
-                    metadata={"batch_id": batch.pk, "count": len(created_emails)},
-                )
-                messages.success(request, f"Черновики подготовлены: {len(created_emails)}.")
-                return redirect("communication_preview_batch", batch_id=batch.pk)
+                    messages.success(request, f"Черновики подготовлены: {len(created_emails)}.")
+                    return redirect("communication_preview_batch", batch_id=batch.pk)
         if form.errors:
             log_user_action(
                 actor=request.user,

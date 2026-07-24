@@ -4,7 +4,7 @@ from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
 from django.core.exceptions import ValidationError as CoreValidationError
 from django.db.models import Q
 
-from .email_preparation import validate_template_variables
+from .email_preparation import html_to_plain_text, sanitize_html, validate_template_variables
 from .models import ClientDistribution, CuratorAccount, EmailChannel, EmailTemplate, OutgoingEmail, StatusThreshold, UpdateDigest, UpdatePackage
 from .update_packages import package_date_from_token
 from .excel_importer import excel_distribution_numbers
@@ -170,12 +170,12 @@ class EmailPreparationForm(forms.Form):
             (item["value"], item["label"]) if isinstance(item, dict) else (item, item)
             for item in email_choices
         ]
-        template_queryset = EmailTemplate.objects.filter(is_active=True)
+        template_queryset = EmailTemplate.objects.filter(is_active=True, versions__isnull=False).distinct()
         if user is not None and not user.is_staff and not user.is_superuser:
             template_queryset = template_queryset.filter(staff_only=False)
         self.fields["template"].queryset = template_queryset.order_by("kind", "name")
         self.fields["channel"].queryset = EmailChannel.objects.filter(is_active=True).order_by("name")
-        self.fields["digest"].queryset = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE).order_by("-updated_at")
+        self.fields["digest"].queryset = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE, versions__isnull=False).distinct().order_by("-updated_at")
         self.fields["package"].queryset = UpdatePackage.objects.filter(status=UpdatePackage.PackageStatus.ACTIVE, email_usable=True).order_by("-valid_from", "-id")
 
     def clean_distributions(self):
@@ -199,10 +199,68 @@ class EmailPreparationForm(forms.Form):
         if len(selected_emails) != len({email.lower() for email in selected_emails}):
             self.add_error("selected_emails", "В подготовке есть повторяющиеся адреса.")
         if template:
+            version = template.versions.order_by("-version_number").first()
+            if version is None:
+                self.add_error("template", "У шаблона нет опубликованной версии.")
+                return cleaned
             try:
-                validate_template_variables(template.subject, template.html_body, template.text_body)
+                validate_template_variables(version.subject, version.html_body, version.text_body)
             except forms.ValidationError as exc:
                 self.add_error("template", exc)
+        return cleaned
+
+
+class EmailTemplateDraftForm(forms.ModelForm):
+    auto_text = forms.BooleanField(
+        label="Сформировать текстовую версию автоматически",
+        required=False,
+        initial=True,
+        help_text="Обычно это безопаснее: текст будет собран из форматированного письма.",
+    )
+
+    class Meta:
+        model = EmailTemplate
+        fields = ("name", "kind", "subject", "html_body", "text_body", "is_active", "staff_only")
+        widgets = {
+            "html_body": forms.Textarea(attrs={"rows": 12, "data-editor-source": "html"}),
+            "text_body": forms.Textarea(attrs={"rows": 8}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["name"].label = "Название"
+        self.fields["kind"].label = "Тип письма"
+        self.fields["subject"].label = "Тема"
+        self.fields["html_body"].label = "Текст письма"
+        self.fields["text_body"].label = "Текстовая версия"
+        self.fields["is_active"].label = "Активен для новых писем после публикации"
+        self.fields["staff_only"].label = "Только для администраторов"
+        self.fields["text_body"].required = False
+        self.fields["html_body"].help_text = "Форматированный текст очищается перед сохранением."
+        self.fields["text_body"].help_text = "Можно оставить автоматическую генерацию или поправить вручную."
+        if self.instance and self.instance.pk:
+            self.fields["auto_text"].initial = not bool(self.instance.text_body.strip())
+
+    def clean_html_body(self):
+        return sanitize_html(self.cleaned_data.get("html_body", ""))
+
+    def clean(self):
+        cleaned = super().clean()
+        html_body = cleaned.get("html_body", "")
+        if cleaned.get("auto_text"):
+            cleaned["text_body"] = html_to_plain_text(html_body)
+        try:
+            validate_template_variables(
+                cleaned.get("subject", ""),
+                html_body,
+                cleaned.get("text_body", ""),
+            )
+        except forms.ValidationError as exc:
+            raise forms.ValidationError(exc)
+        if not html_body.strip():
+            self.add_error("html_body", "Добавьте текст письма.")
+        if not cleaned.get("text_body", "").strip():
+            self.add_error("text_body", "Текстовая версия не должна быть пустой.")
         return cleaned
 
 

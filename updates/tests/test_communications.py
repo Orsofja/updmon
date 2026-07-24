@@ -1,4 +1,5 @@
 import tempfile
+from html import escape
 import hashlib
 import json
 import smtplib
@@ -16,7 +17,7 @@ from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -40,6 +41,7 @@ from updates.models import (
     EmailSendAttempt,
     EmailSuppression,
     EmailTemplate,
+    EmailTemplateVersion,
     OutgoingEmail,
     OutgoingEmailRecipient,
     UserActionLog,
@@ -539,6 +541,7 @@ class CommunicationPreparationTests(TestCase):
             text_body="Staff",
             staff_only=True,
         )
+        staff_template.create_version(created_by=self.admin_user)
         self.client.login(username="inna", password="password")
         response = self.client.post(
             reverse("communication_prepare"),
@@ -554,6 +557,122 @@ class CommunicationPreparationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(OutgoingEmail.objects.count(), 0)
 
+    def test_unpublished_template_is_not_available_for_email_preparation(self):
+        unpublished = EmailTemplate.objects.create(
+            name="Unpublished",
+            kind=EmailTemplate.TemplateKind.SOFT_REMINDER,
+            subject="Draft {{ client_name }}",
+            html_body="<p>Draft</p>",
+            text_body="Draft",
+            is_active=True,
+        )
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.own.pk),
+                "selected_emails": [f"{self.own.pk}:client@example.com"],
+                "template": unpublished.pk,
+                "channel": self.channel.pk,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+
+    def test_email_preparation_uses_latest_published_version_not_working_draft(self):
+        self.template.subject = "Changed draft {{ client_name }}"
+        self.template.html_body = "<p>Changed draft {{ client_name }}</p>"
+        self.template.text_body = "Changed draft {{ client_name }}"
+        self.template.save()
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.own.pk),
+                "selected_emails": [f"{self.own.pk}:client@example.com"],
+                "template": self.template.pk,
+                "channel": self.channel.pk,
+                "digest": self.digest.pk,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        email = OutgoingEmail.objects.get()
+        self.assertEqual(email.template_version_id, self.template_version.pk)
+        self.assertEqual(email.subject_snapshot, "Update for Own Client")
+
+    def test_inactive_template_with_published_version_is_not_available(self):
+        inactive = EmailTemplate.objects.create(
+            name="Inactive",
+            kind=EmailTemplate.TemplateKind.SOFT_REMINDER,
+            subject="Inactive {{ client_name }}",
+            html_body="<p>Inactive</p>",
+            text_body="Inactive",
+            is_active=False,
+        )
+        inactive.create_version(created_by=self.admin_user)
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.own.pk),
+                "selected_emails": [f"{self.own.pk}:client@example.com"],
+                "template": inactive.pk,
+                "channel": self.channel.pk,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+
+    def test_new_emails_use_new_published_version_while_old_email_keeps_old_snapshot(self):
+        self.client.login(username="inna", password="password")
+        first = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.own.pk),
+                "selected_emails": [f"{self.own.pk}:client@example.com"],
+                "template": self.template.pk,
+                "channel": self.channel.pk,
+                "digest": self.digest.pk,
+            },
+        )
+        self.assertEqual(first.status_code, 302)
+        old_email = OutgoingEmail.objects.get()
+        old_subject = old_email.subject_snapshot
+
+        self.template.subject = "New published {{ client_name }}"
+        self.template.html_body = "<p>New published {{ client_name }}</p>"
+        self.template.text_body = "New published {{ client_name }}"
+        self.template.save()
+        new_version = self.template.create_version(created_by=self.admin_user)
+        second = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.own.pk),
+                "selected_emails": [f"{self.own.pk}:second@example.com"],
+                "template": self.template.pk,
+                "channel": self.channel.pk,
+                "digest": self.digest.pk,
+            },
+        )
+
+        self.assertEqual(second.status_code, 302)
+        old_email.refresh_from_db()
+        new_email = OutgoingEmail.objects.exclude(pk=old_email.pk).get()
+        self.assertEqual(old_email.subject_snapshot, old_subject)
+        self.assertEqual(new_email.template_version_id, new_version.pk)
+        self.assertEqual(new_email.subject_snapshot, "New published Own Client")
+
     def make_draft(self, *, batch):
         from updates.email_preparation import create_email_draft
 
@@ -566,6 +685,319 @@ class CommunicationPreparationTests(TestCase):
             created_by=self.curator_user,
             preparation_batch=batch,
         )
+
+
+class EmailTemplateManagementUITests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.manager = User.objects.create_user(username="manager", password="password")
+        self.manager.user_permissions.add(Permission.objects.get(codename="manage_email_templates"))
+        self.curator = User.objects.create_user(username="curator", password="password")
+        self.template = EmailTemplate.objects.create(
+            name="Reminder",
+            kind=EmailTemplate.TemplateKind.SOFT_REMINDER,
+            subject="Hello {{ client_name }}",
+            html_body="<p>Hello {{ client_name }}</p>",
+            text_body="Hello {{ client_name }}",
+            created_by=self.manager,
+        )
+
+    def test_curator_without_permission_cannot_access_template_editor(self):
+        self.client.login(username="curator", password="password")
+
+        response = self.client.get(reverse("email_template_list"))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_manager_can_see_template_list_and_communications_navigation(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.get(reverse("email_template_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Шаблоны писем")
+        self.assertContains(response, "Коммуникации")
+
+    def test_save_draft_sanitizes_html_and_generates_text(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.post(
+            reverse("email_template_create"),
+            {
+                "name": "Unsafe paste",
+                "kind": EmailTemplate.TemplateKind.SOFT_REMINDER,
+                "subject": "Subject {{ client_name }}",
+                "html_body": '<p class="MsoNormal" onclick="bad()">Text</p><script>bad()</script><iframe src="bad"></iframe><img src="https://track.example/pixel"><a href="javascript:bad()">bad</a><a href="https://safe.example">safe</a>',
+                "text_body": "",
+                "auto_text": "on",
+                "is_active": "on",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        template = EmailTemplate.objects.get(name="Unsafe paste")
+        self.assertNotIn("script", template.html_body)
+        self.assertNotIn("iframe", template.html_body)
+        self.assertNotIn("<form", template.html_body)
+        self.assertNotIn("MsoNormal", template.html_body)
+        self.assertNotIn("style=", template.html_body)
+        self.assertNotIn("data-", template.html_body)
+        self.assertNotIn("onclick", template.html_body)
+        self.assertNotIn("javascript", template.html_body)
+        self.assertNotIn("<img", template.html_body)
+        self.assertIn('href="https://safe.example"', template.html_body)
+        self.assertIn("Text", template.text_body)
+
+    def test_sanitizer_preserves_allowed_formatting_links_and_lists(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.post(
+            reverse("email_template_create"),
+            {
+                "name": "Allowed formatting",
+                "kind": EmailTemplate.TemplateKind.SOFT_REMINDER,
+                "subject": "Subject",
+                "html_body": '<h2>Heading</h2><p><strong>Bold</strong> <em>Italic</em></p><ul><li>One</li></ul><ol><li>Two</li></ol><a href="mailto:test@example.com">Mail</a>',
+                "text_body": "Manual plain",
+                "is_active": "on",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        template = EmailTemplate.objects.get(name="Allowed formatting")
+        self.assertNotIn("<h2>", template.html_body)
+        self.assertIn("<strong>Bold</strong>", template.html_body)
+        self.assertIn("<em>Italic</em>", template.html_body)
+        self.assertIn("<ul><li>One</li></ul>", template.html_body)
+        self.assertIn("<ol><li>Two</li></ol>", template.html_body)
+        self.assertIn('href="mailto:test@example.com"', template.html_body)
+        self.assertEqual(template.text_body, "Manual plain")
+
+    def test_variables_are_validated_in_subject_html_and_plain_text(self):
+        self.client.login(username="manager", password="password")
+        cases = [
+            {"subject": "{{ bad_subject }}", "html_body": "<p>Hello</p>", "text_body": "Hello"},
+            {"subject": "Hello", "html_body": "<p>{{ bad_html }}</p>", "text_body": "Hello"},
+            {"subject": "Hello", "html_body": "<p>Hello</p>", "text_body": "{{ bad_text }}"},
+        ]
+        for index, payload in enumerate(cases):
+            response = self.client.post(
+                reverse("email_template_create"),
+                {
+                    "name": f"Unknown variable {index}",
+                    "kind": EmailTemplate.TemplateKind.SOFT_REMINDER,
+                    "is_active": "on",
+                    **payload,
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(EmailTemplate.objects.filter(name=f"Unknown variable {index}").exists())
+
+    def test_variable_values_are_escaped_when_rendered(self):
+        rendered = render_template_text("Hello {{ client_name }}", {"client_name": '<img src=x onerror="bad()">'}, html=True)
+
+        self.assertIn(escape('<img src=x onerror="bad()">'), rendered)
+        self.assertNotIn("<img", rendered)
+
+    def test_manual_plain_text_is_not_overwritten_when_auto_text_disabled(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.post(
+            reverse("email_template_create"),
+            {
+                "name": "Manual plain",
+                "kind": EmailTemplate.TemplateKind.SOFT_REMINDER,
+                "subject": "Subject",
+                "html_body": "<p>HTML text</p>",
+                "text_body": "Curator adjusted plain text",
+                "is_active": "on",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(EmailTemplate.objects.get(name="Manual plain").text_body, "Curator adjusted plain text")
+
+    def test_empty_html_and_plain_text_show_validation_errors(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.post(
+            reverse("email_template_create"),
+            {
+                "name": "Empty content",
+                "kind": EmailTemplate.TemplateKind.SOFT_REMINDER,
+                "subject": "Subject",
+                "html_body": "",
+                "text_body": "",
+                "is_active": "on",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(EmailTemplate.objects.filter(name="Empty content").exists())
+
+    def test_unknown_variable_blocks_draft_save(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.post(
+            reverse("email_template_create"),
+            {
+                "name": "Unknown variable",
+                "kind": EmailTemplate.TemplateKind.SOFT_REMINDER,
+                "subject": "{{ secret_value }}",
+                "html_body": "<p>Hello</p>",
+                "text_body": "Hello",
+                "is_active": "on",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(EmailTemplate.objects.filter(name="Unknown variable").exists())
+
+    def test_publish_creates_immutable_version_and_blocks_duplicate_publish(self):
+        self.client.login(username="manager", password="password")
+
+        first = self.client.post(reverse("email_template_detail", args=[self.template.pk]), {"template_action": "publish"})
+        second = self.client.post(reverse("email_template_detail", args=[self.template.pk]), {"template_action": "publish"})
+
+        self.assertEqual(first.status_code, 302)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(self.template.versions.count(), 1)
+        version = self.template.versions.get()
+        self.template.subject = "Draft changed {{ client_name }}"
+        self.template.save()
+        version.refresh_from_db()
+        self.assertEqual(version.subject, "Hello {{ client_name }}")
+
+    def test_version_can_be_used_as_new_draft_without_creating_outgoing_email(self):
+        version = self.template.create_version(created_by=self.manager)
+        self.template.subject = "Other draft {{ client_name }}"
+        self.template.save()
+        self.client.login(username="manager", password="password")
+
+        response = self.client.post(reverse("email_template_use_version_as_draft", args=[self.template.pk, version.version_number]))
+
+        self.assertEqual(response.status_code, 302)
+        self.template.refresh_from_db()
+        self.assertEqual(self.template.subject, version.subject)
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+
+    def test_preview_page_does_not_create_email_or_action_with_content(self):
+        self.template.create_version(created_by=self.manager)
+        self.client.login(username="manager", password="password")
+
+        response = self.client.get(reverse("email_template_detail", args=[self.template.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Тестовый клиент")
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+        self.assertFalse(UserActionLog.objects.filter(description__contains="Тестовый клиент").exists())
+
+    def test_template_editor_buttons_have_accessible_labels(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.get(reverse("email_template_detail", args=[self.template.pk]))
+
+        self.assertContains(response, 'aria-label="Жирный"')
+        self.assertContains(response, 'title="Вставить ссылку"')
+        self.assertContains(response, 'aria-pressed="false"')
+
+    def test_changing_draft_does_not_change_existing_outgoing_email(self):
+        version = self.template.create_version(created_by=self.manager)
+        distribution = ClientDistribution.objects.create(distr_no="1445", client_title="Client", curator_code="10", email="client@example.com")
+        CuratorAccount.objects.update_or_create(code="10", defaults={"display_name": "Curator", "user": self.curator})
+        channel = EmailChannel.objects.create(
+            name="Channel",
+            env_prefix="TEST",
+            is_active=True,
+            from_name="Baltikons",
+            from_email="baltikon@example.com",
+            reply_to_email="reply@example.com",
+        )
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator)
+        from updates.email_preparation import create_email_draft
+
+        email = create_email_draft(
+            distribution=distribution,
+            recipient_email="client@example.com",
+            template_version=version,
+            channel=channel,
+            preparation_batch=batch,
+            created_by=self.curator,
+        )
+        original_snapshot = email.subject_snapshot
+
+        self.template.subject = "Changed draft {{ client_name }}"
+        self.template.save()
+
+        email.refresh_from_db()
+        version.refresh_from_db()
+        self.assertEqual(email.subject_snapshot, original_snapshot)
+        self.assertEqual(version.subject, "Hello {{ client_name }}")
+
+    def test_template_change_views_require_csrf_and_post_for_mutations(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.login(username="manager", password="password")
+
+        publish_get = csrf_client.get(reverse("email_template_detail", args=[self.template.pk]), {"template_action": "publish"})
+        publish_post = csrf_client.post(reverse("email_template_detail", args=[self.template.pk]), {"template_action": "publish"})
+        use_version_get = csrf_client.get(reverse("email_template_use_version_as_draft", args=[self.template.pk, 1]))
+
+        self.assertEqual(publish_get.status_code, 200)
+        self.assertEqual(publish_post.status_code, 403)
+        self.assertEqual(use_version_get.status_code, 405)
+        self.assertEqual(EmailTemplateVersion.objects.filter(template=self.template).count(), 0)
+
+    def test_curator_direct_urls_are_forbidden_for_all_template_management_operations(self):
+        version = self.template.create_version(created_by=self.manager)
+        self.client.login(username="curator", password="password")
+        urls = [
+            reverse("email_template_list"),
+            reverse("email_template_create"),
+            reverse("email_template_detail", args=[self.template.pk]),
+            reverse("email_template_version_detail", args=[self.template.pk, version.version_number]),
+        ]
+        for url in urls:
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 403)
+        response = self.client.post(reverse("email_template_use_version_as_draft", args=[self.template.pk, version.version_number]))
+        self.assertEqual(response.status_code, 403)
+
+    def test_template_menu_hidden_without_permission_but_published_template_can_be_used(self):
+        self.template.create_version(created_by=self.manager)
+        distribution = ClientDistribution.objects.create(
+            distr_no="1445",
+            client_title="Own",
+            curator_code="10",
+            curator_name="Curator",
+            email="client@example.com",
+        )
+        CuratorAccount.objects.update_or_create(code="10", defaults={"display_name": "Curator", "user": self.curator})
+        channel = EmailChannel.objects.create(
+            name="Channel",
+            env_prefix="TEST",
+            is_active=True,
+            from_name="Baltikons",
+            from_email="baltikon@example.com",
+            reply_to_email="reply@example.com",
+        )
+        self.client.login(username="curator", password="password")
+
+        page = self.client.get(reverse("communication_prepare"), {"distribution": distribution.pk})
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(distribution.pk),
+                "selected_emails": [f"{distribution.pk}:client@example.com"],
+                "template": self.template.pk,
+                "channel": channel.pk,
+            },
+        )
+
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, "Шаблоны писем", status_code=200)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(OutgoingEmail.objects.count(), 1)
 
 
 class CommunicationQueueTests(CommunicationPreparationTests):
