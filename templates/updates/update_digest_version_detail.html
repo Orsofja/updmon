@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+
+{% block title %}Обзор v{{ version.version_number }}{% endblock %}
+{% block page_title %}Обзоры обновлений{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>{{ version.title }} · версия {{ version.version_number }}</h1>
+        <p>{% if is_latest %}Текущая опубликованная версия.{% else %}Предыдущая опубликованная версия.{% endif %}</p>
+    </div>
+    <a class="button secondary" href="{% url 'update_digest_detail' digest.pk %}">К обзору</a>
+</div>
+
+<div class="grid">
+    <section class="panel">
+        <h2>Сведения</h2>
+        <dl class="definition-list">
+            <dt>Период</dt><dd>{{ version.update_period|default:"-" }}</dd>
+            <dt>Дата</dt><dd>{{ version.created_at|date:"d.m.Y H:i" }}</dd>
+            <dt>Автор</dt><dd>{% if version.created_by %}{{ version.created_by.username }}{% else %}-{% endif %}</dd>
+            <dt>Состояние</dt><dd>{% if is_latest %}Текущая опубликованная{% else %}Предыдущая{% endif %}</dd>
+        </dl>
+        <form class="form-actions" method="post" action="{% url 'update_digest_use_version_as_draft' digest.pk version.version_number %}">
+            {% csrf_token %}
+            <button class="button secondary" type="submit">Сделать черновик из версии</button>
+        </form>
+    </section>
+</div>
+
+<section class="panel">
+    <h2>HTML</h2>
+    <iframe class="email-preview-frame" sandbox srcdoc="{{ version.html_body|escape }}"></iframe>
+</section>
+
+<section class="panel">
+    <h2>Текстовая версия</h2>
+    <div class="plain-preview">{{ version.text_body }}</div>
+</section>
+{% endblock %}

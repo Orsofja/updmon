@@ -711,6 +711,9 @@
                 {% if perms.updates.manage_email_templates %}
                     <a class="nav-link {% if request.resolver_match.url_name == 'email_template_list' or request.resolver_match.url_name == 'email_template_create' or request.resolver_match.url_name == 'email_template_detail' or request.resolver_match.url_name == 'email_template_version_detail' %}is-active{% endif %}" href="{% url 'email_template_list' %}">Шаблоны писем</a>
                 {% endif %}
+                {% if perms.updates.manage_update_digests %}
+                    <a class="nav-link {% if request.resolver_match.url_name == 'update_digest_list' or request.resolver_match.url_name == 'update_digest_create' or request.resolver_match.url_name == 'update_digest_detail' or request.resolver_match.url_name == 'update_digest_version_detail' %}is-active{% endif %}" href="{% url 'update_digest_list' %}">Обзоры обновлений</a>
+                {% endif %}
                 <a class="nav-link {% if request.resolver_match.url_name == 'update_package_list' or request.resolver_match.url_name == 'update_package_detail' or request.resolver_match.url_name == 'update_package_upload' %}is-active{% endif %}" href="{% url 'update_package_list' %}">Комплекты пополнения</a>
             </div>
             <div class="nav-group">

@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+
+{% block title %}Обзоры обновлений{% endblock %}
+{% block page_title %}Обзоры обновлений{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>Обзоры обновлений</h1>
+        <p>Черновики и опубликованные версии кратких обзоров, которые можно включать в письма клиентам.</p>
+    </div>
+    <a class="button primary" href="{% url 'update_digest_create' %}">Новый обзор</a>
+</div>
+
+<form class="panel filters" method="get">
+    <label>Поиск
+        <input type="search" name="q" value="{{ query }}" placeholder="Заголовок, период или содержание">
+    </label>
+    <label>Состояние
+        <select name="status">
+            <option value="">Все</option>
+            {% for value,label in status_choices %}
+                <option value="{{ value }}" {% if status == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <div class="form-actions">
+        <button type="submit">Показать</button>
+        <a class="button secondary" href="{% url 'update_digest_list' %}">Сбросить</a>
+    </div>
+</form>
+
+<div class="panel">
+    {% if rows %}
+        <div class="table-shell">
+            <table class="compact-table">
+                <thead>
+                    <tr>
+                        <th>Обзор</th>
+                        <th>Период</th>
+                        <th>Состояние</th>
+                        <th>Версий</th>
+                        <th>Текущая версия</th>
+                        <th>Автор</th>
+                        <th>Изменён</th>
+                        <th>Действие</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                        <tr>
+                            <td><a class="table-link" href="{% url 'update_digest_detail' row.digest.pk %}">{{ row.digest.title }}</a></td>
+                            <td>{{ row.digest.update_period|default:"-" }}</td>
+                            <td>
+                                {% if row.available %}
+                                    <span class="status-badge green"><span class="status-dot"></span>{{ row.digest.get_status_display }}</span>
+                                {% elif row.digest.status == "archived" %}
+                                    <span class="status-badge gray"><span class="status-dot"></span>{{ row.digest.get_status_display }}</span>
+                                {% else %}
+                                    <span class="status-badge yellow"><span class="status-dot"></span>{{ row.digest.get_status_display }}</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ row.version_count }}</td>
+                            <td>{% if row.latest %}v{{ row.latest.version_number }} от {{ row.latest.created_at|date:"d.m.Y H:i" }}{% else %}-{% endif %}</td>
+                            <td>{% if row.digest.created_by %}{{ row.digest.created_by.username }}{% else %}-{% endif %}</td>
+                            <td class="nowrap">{{ row.digest.updated_at|date:"d.m.Y H:i" }}</td>
+                            <td><a class="button secondary compact" href="{% url 'update_digest_detail' row.digest.pk %}">Открыть</a></td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <div class="empty-state compact">
+            <h2>Обзоры не найдены</h2>
+            <p>Создайте черновик обзора и опубликуйте версию, чтобы он стал доступен при подготовке письма.</p>
+        </div>
+    {% endif %}
+</div>
+{% endblock %}

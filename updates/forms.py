@@ -174,8 +174,18 @@ class EmailPreparationForm(forms.Form):
         if user is not None and not user.is_staff and not user.is_superuser:
             template_queryset = template_queryset.filter(staff_only=False)
         self.fields["template"].queryset = template_queryset.order_by("kind", "name")
+        self.fields["template"].label_from_instance = lambda template: (
+            f"{template.name} · v{template.versions.order_by('-version_number').first().version_number}"
+            if template.versions.order_by("-version_number").first()
+            else template.name
+        )
         self.fields["channel"].queryset = EmailChannel.objects.filter(is_active=True).order_by("name")
         self.fields["digest"].queryset = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE, versions__isnull=False).distinct().order_by("-updated_at")
+        self.fields["digest"].label_from_instance = lambda digest: (
+            f"{digest.title} · v{digest.versions.order_by('-version_number').first().version_number}"
+            if digest.versions.order_by("-version_number").first()
+            else digest.title
+        )
         self.fields["package"].queryset = UpdatePackage.objects.filter(status=UpdatePackage.PackageStatus.ACTIVE, email_usable=True).order_by("-valid_from", "-id")
 
     def clean_distributions(self):
@@ -259,6 +269,51 @@ class EmailTemplateDraftForm(forms.ModelForm):
             raise forms.ValidationError(exc)
         if not html_body.strip():
             self.add_error("html_body", "Добавьте текст письма.")
+        if not cleaned.get("text_body", "").strip():
+            self.add_error("text_body", "Текстовая версия не должна быть пустой.")
+        return cleaned
+
+
+class UpdateDigestDraftForm(forms.ModelForm):
+    auto_text = forms.BooleanField(
+        label="Сформировать текстовую версию автоматически",
+        required=False,
+        initial=True,
+        help_text="Текстовая версия будет собрана из очищенного форматированного обзора.",
+    )
+
+    class Meta:
+        model = UpdateDigest
+        fields = ("title", "update_period", "html_body", "text_body", "status")
+        widgets = {
+            "html_body": forms.Textarea(attrs={"rows": 14, "data-editor-source": "html"}),
+            "text_body": forms.Textarea(attrs={"rows": 8}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["title"].label = "Внутренний заголовок"
+        self.fields["update_period"].label = "Период обзора"
+        self.fields["html_body"].label = "Содержание обзора"
+        self.fields["text_body"].label = "Текстовая версия"
+        self.fields["status"].label = "Состояние"
+        self.fields["text_body"].required = False
+        self.fields["update_period"].required = False
+        self.fields["html_body"].help_text = "Форматированный обзор очищается перед сохранением."
+        self.fields["text_body"].help_text = "Можно оставить автоматическую генерацию или поправить вручную."
+        if self.instance and self.instance.pk:
+            self.fields["auto_text"].initial = not bool(self.instance.text_body.strip())
+
+    def clean_html_body(self):
+        return sanitize_html(self.cleaned_data.get("html_body", ""))
+
+    def clean(self):
+        cleaned = super().clean()
+        html_body = cleaned.get("html_body", "")
+        if cleaned.get("auto_text"):
+            cleaned["text_body"] = html_to_plain_text(html_body)
+        if not html_body.strip():
+            self.add_error("html_body", "Добавьте содержание обзора.")
         if not cleaned.get("text_body", "").strip():
             self.add_error("text_body", "Текстовая версия не должна быть пустой.")
         return cleaned

@@ -13,7 +13,7 @@ from django.contrib.auth.decorators import login_required, user_passes_test
 from django.conf import settings
 from django.core.paginator import Paginator
 from django.core.exceptions import PermissionDenied, TooManyFilesSent, ValidationError
-from django.db import transaction
+from django.db import models, transaction
 from django.db.models import Count
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
@@ -40,9 +40,9 @@ from .email_preparation import (
     validate_template_variables,
 )
 from .email_queue import MailQueueError, queue_confirmed_emails, retry_email, validate_safe_mail_configuration
-from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, EmailTemplateDraftForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdatePackageUploadForm, XmlImportForm
+from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, EmailTemplateDraftForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdateDigestDraftForm, UpdatePackageUploadForm, XmlImportForm
 from .importers import import_xml_content
-from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateDigestVersion, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity, calculate_regularity_from_dates
 from .status_engine import get_update_status, restore_distribution, status_interval_labels, update_status_from_latest_event
 from .update_packages import PackageValidationError, activate_package, active_email_package, create_attachment_snapshot, create_update_package_from_uploads, package_manifest, revoke_package, sha256_file
@@ -870,6 +870,59 @@ def publish_email_template_version(template_id: int, user) -> EmailTemplateVersi
         return template.create_version(created_by=user)
 
 
+def can_manage_update_digests(user) -> bool:
+    return bool(user.is_authenticated and (user.is_superuser or user.has_perm("updates.manage_update_digests")))
+
+
+def require_update_digest_manager(user) -> bool:
+    if can_manage_update_digests(user):
+        return True
+    raise PermissionDenied("Нет доступа к управлению обзорами обновлений.")
+
+
+def digest_content_matches_version(digest: UpdateDigest, version: UpdateDigestVersion | None) -> bool:
+    if version is None:
+        return False
+    return (
+        digest.title == version.title
+        and digest.update_period == version.update_period
+        and digest.html_body == version.html_body
+        and digest.text_body == version.text_body
+    )
+
+
+def digest_version_changes(digest: UpdateDigest, version: UpdateDigestVersion | None) -> list[dict]:
+    if version is None:
+        return [{"field": "Все поля", "summary": "Это первая опубликованная версия обзора."}]
+    fields = [
+        ("Заголовок", version.title, digest.title),
+        ("Период", version.update_period, digest.update_period),
+        ("HTML", version.html_body, digest.html_body),
+        ("Текст", version.text_body, digest.text_body),
+    ]
+    changes = []
+    for label, old, new in fields:
+        if old != new:
+            diff = list(difflib.unified_diff(
+                (old or "").splitlines(),
+                (new or "").splitlines(),
+                fromfile="предыдущая версия",
+                tofile="черновик",
+                lineterm="",
+            ))
+            changes.append({"field": label, "summary": "\n".join(diff[:80])})
+    return changes
+
+
+def publish_update_digest_version(digest_id: int, user) -> UpdateDigestVersion:
+    with transaction.atomic():
+        digest = UpdateDigest.objects.select_for_update().get(pk=digest_id)
+        latest = digest.versions.order_by("-version_number").first()
+        if digest_content_matches_version(digest, latest):
+            raise ValidationError("Черновик полностью совпадает с текущей опубликованной версией.")
+        return digest.create_version(created_by=user)
+
+
 @login_required
 @user_passes_test(require_email_template_manager)
 def email_template_list(request):
@@ -1024,6 +1077,164 @@ def email_template_use_version_as_draft(request, pk, version_number):
     )
     messages.success(request, f"Черновик обновлен содержимым версии {version.version_number}.")
     return redirect("email_template_detail", pk=template.pk)
+
+
+@login_required
+@user_passes_test(require_update_digest_manager)
+def update_digest_list(request):
+    query = request.GET.get("q", "").strip()
+    status = request.GET.get("status", "").strip()
+    digests = UpdateDigest.objects.annotate(version_count=Count("versions")).prefetch_related("versions").order_by("-updated_at", "title")
+    if query:
+        digests = digests.filter(models.Q(title__icontains=query) | models.Q(update_period__icontains=query) | models.Q(html_body__icontains=query) | models.Q(text_body__icontains=query))
+    if status in dict(UpdateDigest.DigestStatus.choices):
+        digests = digests.filter(status=status)
+    rows = []
+    for digest in digests:
+        latest = digest.versions.order_by("-version_number").first()
+        rows.append(
+            {
+                "digest": digest,
+                "latest": latest,
+                "available": digest.status == UpdateDigest.DigestStatus.ACTIVE and latest is not None,
+                "version_count": digest.version_count,
+            }
+        )
+    return render(
+        request,
+        "updates/update_digest_list.html",
+        {
+            "rows": rows,
+            "query": query,
+            "status": status,
+            "status_choices": UpdateDigest.DigestStatus.choices,
+        },
+    )
+
+
+@login_required
+@user_passes_test(require_update_digest_manager)
+def update_digest_create(request):
+    form = UpdateDigestDraftForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        digest = form.save(commit=False)
+        digest.created_by = request.user
+        digest.save()
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.DIGEST_CHANGED,
+            title="Сохранен черновик обзора обновлений",
+            metadata={"digest_id": digest.pk, "operation": "draft_created"},
+        )
+        messages.success(request, "Черновик обзора сохранен. Чтобы он стал доступен для писем, опубликуйте версию и переведите обзор в активное состояние.")
+        return redirect("update_digest_detail", pk=digest.pk)
+    return render(
+        request,
+        "updates/update_digest_form.html",
+        {
+            "form": form,
+            "digest": None,
+            "preview": None,
+            "changes": [],
+            "latest_version": None,
+        },
+    )
+
+
+@login_required
+@user_passes_test(require_update_digest_manager)
+def update_digest_detail(request, pk):
+    digest = get_object_or_404(UpdateDigest.objects.prefetch_related("versions"), pk=pk)
+    latest_version = digest.versions.order_by("-version_number").first()
+    preview = {"html": sanitize_html(digest.html_body), "text": digest.text_body, "future_version": 1 if latest_version is None else latest_version.version_number + 1}
+    changes = digest_version_changes(digest, latest_version)
+
+    if request.method == "POST":
+        action = request.POST.get("digest_action", "save")
+        if action == "publish":
+            try:
+                version = publish_update_digest_version(digest.pk, request.user)
+            except ValidationError as exc:
+                messages.error(request, "; ".join(exc.messages))
+            else:
+                log_user_action(
+                    actor=request.user,
+                    action_type=UserActionLog.ActionType.DIGEST_CHANGED,
+                    title="Опубликована версия обзора обновлений",
+                    metadata={"digest_id": digest.pk, "version_id": version.pk, "version_number": version.version_number},
+                )
+                messages.success(request, f"Опубликована версия {version.version_number} от {timezone.localtime(version.created_at).strftime('%d.%m.%Y %H:%M')}.")
+                return redirect("update_digest_detail", pk=digest.pk)
+            form = UpdateDigestDraftForm(instance=digest)
+        else:
+            form = UpdateDigestDraftForm(request.POST, instance=digest)
+            if form.is_valid():
+                form.save()
+                log_user_action(
+                    actor=request.user,
+                    action_type=UserActionLog.ActionType.DIGEST_CHANGED,
+                    title="Сохранен черновик обзора обновлений",
+                    metadata={"digest_id": digest.pk, "operation": "draft_saved", "status": form.cleaned_data.get("status")},
+                )
+                messages.success(request, "Черновик обзора сохранен. Опубликованные версии и уже подготовленные письма не изменились.")
+                return redirect("update_digest_detail", pk=digest.pk)
+    else:
+        form = UpdateDigestDraftForm(instance=digest)
+
+    digest.refresh_from_db()
+    latest_version = digest.versions.order_by("-version_number").first()
+    preview = {"html": sanitize_html(digest.html_body), "text": digest.text_body, "future_version": 1 if latest_version is None else latest_version.version_number + 1}
+    changes = digest_version_changes(digest, latest_version)
+    return render(
+        request,
+        "updates/update_digest_form.html",
+        {
+            "form": form,
+            "digest": digest,
+            "preview": preview,
+            "changes": changes,
+            "latest_version": latest_version,
+            "versions": digest.versions.order_by("-version_number"),
+        },
+    )
+
+
+@login_required
+@user_passes_test(require_update_digest_manager)
+def update_digest_version_detail(request, pk, version_number):
+    digest = get_object_or_404(UpdateDigest, pk=pk)
+    version = get_object_or_404(UpdateDigestVersion, digest=digest, version_number=version_number)
+    latest = digest.versions.order_by("-version_number").first()
+    return render(
+        request,
+        "updates/update_digest_version_detail.html",
+        {
+            "digest": digest,
+            "version": version,
+            "is_latest": latest and latest.pk == version.pk,
+        },
+    )
+
+
+@login_required
+@user_passes_test(require_update_digest_manager)
+@require_POST
+def update_digest_use_version_as_draft(request, pk, version_number):
+    digest = get_object_or_404(UpdateDigest, pk=pk)
+    version = get_object_or_404(UpdateDigestVersion, digest=digest, version_number=version_number)
+    digest.title = version.title
+    digest.update_period = version.update_period
+    digest.html_body = version.html_body
+    digest.text_body = version.text_body
+    digest.save(update_fields=["title", "update_period", "html_body", "text_body", "updated_at"])
+    log_user_action(
+        actor=request.user,
+        action_type=UserActionLog.ActionType.DIGEST_CHANGED,
+        title="Черновик обзора создан из опубликованной версии",
+        metadata={"digest_id": digest.pk, "version_id": version.pk, "version_number": version.version_number},
+    )
+    messages.success(request, f"Черновик обновлен содержимым версии {version.version_number}.")
+    return redirect("update_digest_detail", pk=digest.pk)
 
 
 def communication_distribution_ids_from_request(request) -> list[int]:

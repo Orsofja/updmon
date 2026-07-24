@@ -21,7 +21,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from updates.email_preparation import parse_email_addresses, render_template_text, sanitize_html
+from updates.email_preparation import create_email_draft, parse_email_addresses, render_template_text, sanitize_html
 from updates.email_delivery import (
     NormalizedDeliveryEvent,
     is_email_suppressed,
@@ -46,6 +46,7 @@ from updates.models import (
     OutgoingEmailRecipient,
     UserActionLog,
     UpdateDigest,
+    UpdateDigestVersion,
     UpdatePackage,
     UpdatePackageFile,
 )
@@ -765,7 +766,7 @@ class EmailTemplateManagementUITests(TestCase):
 
         self.assertEqual(response.status_code, 302)
         template = EmailTemplate.objects.get(name="Allowed formatting")
-        self.assertNotIn("<h2>", template.html_body)
+        self.assertIn("<h2>Heading</h2>", template.html_body)
         self.assertIn("<strong>Bold</strong>", template.html_body)
         self.assertIn("<em>Italic</em>", template.html_body)
         self.assertIn("<ul><li>One</li></ul>", template.html_body)
@@ -998,6 +999,274 @@ class EmailTemplateManagementUITests(TestCase):
         self.assertNotContains(page, "Шаблоны писем", status_code=200)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(OutgoingEmail.objects.count(), 1)
+
+
+class UpdateDigestManagementUITests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.manager = User.objects.create_user(username="digest-manager", password="password")
+        self.manager.user_permissions.add(Permission.objects.get(codename="manage_update_digests"))
+        self.curator = User.objects.create_user(username="digest-curator", password="password")
+        self.digest = UpdateDigest.objects.create(
+            title="July overview",
+            update_period="Июль 2026",
+            html_body="<p>Вводный абзац.</p><h2>Практика</h2><ul><li>Пункт</li></ul><p>Заключение.</p>",
+            text_body="Вводный абзац.\nПрактика\nПункт\nЗаключение.",
+            status=UpdateDigest.DigestStatus.ACTIVE,
+            created_by=self.manager,
+        )
+        self.template = EmailTemplate.objects.create(
+            name="Reminder",
+            kind=EmailTemplate.TemplateKind.SOFT_REMINDER,
+            subject="Hello {{ client_name }}",
+            html_body="<p>{{ latest_update_digest }}</p>",
+            text_body="{{ latest_update_digest }}",
+        )
+        self.template_version = self.template.create_version(created_by=self.manager)
+        self.channel = EmailChannel.objects.create(
+            name="Channel",
+            env_prefix="TEST",
+            is_active=True,
+            from_name="Baltikons",
+            from_email="baltikon@example.com",
+            reply_to_email="reply@example.com",
+        )
+        self.distribution = ClientDistribution.objects.create(
+            distr_no="1445",
+            client_title="Client",
+            curator_code="10",
+            curator_name="Curator",
+            email="client@example.com",
+        )
+        CuratorAccount.objects.update_or_create(code="10", defaults={"display_name": "Curator", "user": self.curator})
+
+    def test_manager_can_list_search_filter_and_navigation_contains_digest_link(self):
+        self.digest.create_version(created_by=self.manager)
+        self.client.login(username="digest-manager", password="password")
+
+        response = self.client.get(reverse("update_digest_list"), {"q": "Практика", "status": UpdateDigest.DigestStatus.ACTIVE})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Обзоры обновлений")
+        self.assertContains(response, "July overview")
+        self.assertContains(response, "Коммуникации")
+
+    def test_curator_without_permission_cannot_access_digest_management_urls(self):
+        version = self.digest.create_version(created_by=self.manager)
+        self.client.login(username="digest-curator", password="password")
+        urls = [
+            reverse("update_digest_list"),
+            reverse("update_digest_create"),
+            reverse("update_digest_detail", args=[self.digest.pk]),
+            reverse("update_digest_version_detail", args=[self.digest.pk, version.version_number]),
+        ]
+
+        for url in urls:
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 403)
+        response = self.client.post(reverse("update_digest_use_version_as_draft", args=[self.digest.pk, version.version_number]))
+        self.assertEqual(response.status_code, 403)
+
+    def test_save_draft_sanitizes_html_and_generates_plain_text(self):
+        self.client.login(username="digest-manager", password="password")
+
+        response = self.client.post(
+            reverse("update_digest_create"),
+            {
+                "title": "Unsafe digest",
+                "update_period": "Август 2026",
+                "html_body": '<p class="MsoNormal" style="color:red" data-x="1" onclick="bad()">Text</p><script>bad()</script><iframe src="bad"></iframe><form><input></form><img src="https://track.example/pixel"><a href="javascript:bad()">bad</a><a href="https://safe.example">safe</a><h2>Раздел</h2><ol><li>Шаг</li></ol>',
+                "text_body": "",
+                "auto_text": "on",
+                "status": UpdateDigest.DigestStatus.DRAFT,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        digest = UpdateDigest.objects.get(title="Unsafe digest")
+        self.assertNotIn("script", digest.html_body)
+        self.assertNotIn("iframe", digest.html_body)
+        self.assertNotIn("<form", digest.html_body)
+        self.assertNotIn("<img", digest.html_body)
+        self.assertNotIn("onclick", digest.html_body)
+        self.assertNotIn("style=", digest.html_body)
+        self.assertNotIn("data-", digest.html_body)
+        self.assertNotIn("javascript", digest.html_body)
+        self.assertIn("<h2>Раздел</h2>", digest.html_body)
+        self.assertIn("<ol><li>Шаг</li></ol>", digest.html_body)
+        self.assertIn('href="https://safe.example"', digest.html_body)
+        self.assertIn("Text", digest.text_body)
+
+    def test_manual_plain_text_is_not_overwritten_when_auto_text_disabled(self):
+        self.client.login(username="digest-manager", password="password")
+
+        response = self.client.post(
+            reverse("update_digest_create"),
+            {
+                "title": "Manual digest",
+                "update_period": "Август 2026",
+                "html_body": "<p>HTML digest</p>",
+                "text_body": "Manual plain digest",
+                "status": UpdateDigest.DigestStatus.DRAFT,
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(UpdateDigest.objects.get(title="Manual digest").text_body, "Manual plain digest")
+
+    def test_empty_digest_content_has_validation_errors(self):
+        self.client.login(username="digest-manager", password="password")
+
+        response = self.client.post(
+            reverse("update_digest_create"),
+            {
+                "title": "Empty digest",
+                "update_period": "Август 2026",
+                "html_body": "",
+                "text_body": "",
+                "status": UpdateDigest.DigestStatus.DRAFT,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(UpdateDigest.objects.filter(title="Empty digest").exists())
+
+    def test_publish_creates_one_immutable_version_and_blocks_duplicate(self):
+        self.client.login(username="digest-manager", password="password")
+
+        first = self.client.post(reverse("update_digest_detail", args=[self.digest.pk]), {"digest_action": "publish"})
+        second = self.client.post(reverse("update_digest_detail", args=[self.digest.pk]), {"digest_action": "publish"})
+
+        self.assertEqual(first.status_code, 302)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(self.digest.versions.count(), 1)
+        version = self.digest.versions.get()
+        self.digest.html_body = "<p>Changed draft</p>"
+        self.digest.save()
+        version.refresh_from_db()
+        self.assertIn("Вводный", version.html_body)
+
+    def test_digest_draft_change_does_not_change_existing_email_or_version(self):
+        digest_version = self.digest.create_version(created_by=self.manager)
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator)
+        email = create_email_draft(
+            distribution=self.distribution,
+            recipient_email="client@example.com",
+            template_version=self.template_version,
+            digest_version=digest_version,
+            channel=self.channel,
+            created_by=self.curator,
+            preparation_batch=batch,
+        )
+        original_html = email.html_body_snapshot
+        self.digest.html_body = "<p>Changed draft digest</p>"
+        self.digest.save()
+
+        digest_version.refresh_from_db()
+        email.refresh_from_db()
+        self.assertIn("Вводный", digest_version.html_body)
+        self.assertEqual(email.html_body_snapshot, original_html)
+
+    def test_preparation_uses_only_active_published_digests_and_shows_version(self):
+        active_version = self.digest.create_version(created_by=self.manager)
+        draft_digest = UpdateDigest.objects.create(title="Draft digest", html_body="<p>Draft</p>", text_body="Draft", status=UpdateDigest.DigestStatus.DRAFT)
+        draft_digest.create_version(created_by=self.manager)
+        unpublished = UpdateDigest.objects.create(title="Unpublished active", html_body="<p>No version</p>", text_body="No version", status=UpdateDigest.DigestStatus.ACTIVE)
+        archived = UpdateDigest.objects.create(title="Archived digest", html_body="<p>Archived</p>", text_body="Archived", status=UpdateDigest.DigestStatus.ARCHIVED)
+        archived.create_version(created_by=self.manager)
+        self.client.login(username="digest-curator", password="password")
+
+        page = self.client.get(reverse("communication_prepare"), {"distribution": self.distribution.pk})
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.distribution.pk),
+                "selected_emails": [f"{self.distribution.pk}:client@example.com"],
+                "template": self.template.pk,
+                "channel": self.channel.pk,
+                "digest": self.digest.pk,
+            },
+        )
+
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, f"July overview · v{active_version.version_number}")
+        self.assertNotContains(page, "Draft digest")
+        self.assertNotContains(page, "Unpublished active")
+        self.assertNotContains(page, "Archived digest")
+        self.assertEqual(response.status_code, 302)
+        email = OutgoingEmail.objects.get()
+        self.assertEqual(email.digest_version_id, active_version.pk)
+
+    def test_new_digest_version_does_not_replace_already_prepared_email(self):
+        old_version = self.digest.create_version(created_by=self.manager)
+        self.client.login(username="digest-curator", password="password")
+        self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.distribution.pk),
+                "selected_emails": [f"{self.distribution.pk}:client@example.com"],
+                "template": self.template.pk,
+                "channel": self.channel.pk,
+                "digest": self.digest.pk,
+            },
+        )
+        old_email = OutgoingEmail.objects.get()
+        self.digest.html_body = "<p>New digest version</p>"
+        self.digest.text_body = "New digest version"
+        self.digest.save()
+        new_version = self.digest.create_version(created_by=self.manager)
+        self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.distribution.pk),
+                "selected_emails": [f"{self.distribution.pk}:client@example.com"],
+                "template": self.template.pk,
+                "channel": self.channel.pk,
+                "digest": self.digest.pk,
+            },
+        )
+
+        old_email.refresh_from_db()
+        new_email = OutgoingEmail.objects.exclude(pk=old_email.pk).get()
+        self.assertEqual(old_email.digest_version_id, old_version.pk)
+        self.assertEqual(new_email.digest_version_id, new_version.pk)
+
+    def test_preview_and_version_history_do_not_create_email_or_log_content(self):
+        version = self.digest.create_version(created_by=self.manager)
+        self.client.login(username="digest-manager", password="password")
+
+        detail = self.client.get(reverse("update_digest_detail", args=[self.digest.pk]))
+        version_page = self.client.get(reverse("update_digest_version_detail", args=[self.digest.pk, version.version_number]))
+
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(version_page.status_code, 200)
+        self.assertContains(detail, "sandbox")
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+        self.assertFalse(UserActionLog.objects.filter(description__contains="Вводный абзац").exists())
+
+    def test_use_version_as_draft_and_csrf_post_requirements(self):
+        version = self.digest.create_version(created_by=self.manager)
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.login(username="digest-manager", password="password")
+
+        publish_get = csrf_client.get(reverse("update_digest_detail", args=[self.digest.pk]), {"digest_action": "publish"})
+        publish_post = csrf_client.post(reverse("update_digest_detail", args=[self.digest.pk]), {"digest_action": "publish"})
+        use_get = csrf_client.get(reverse("update_digest_use_version_as_draft", args=[self.digest.pk, version.version_number]))
+
+        self.assertEqual(publish_get.status_code, 200)
+        self.assertEqual(publish_post.status_code, 403)
+        self.assertEqual(use_get.status_code, 405)
+
+        self.digest.html_body = "<p>Other draft</p>"
+        self.digest.save()
+        self.client.login(username="digest-manager", password="password")
+        response = self.client.post(reverse("update_digest_use_version_as_draft", args=[self.digest.pk, version.version_number]))
+        self.assertEqual(response.status_code, 302)
+        self.digest.refresh_from_db()
+        self.assertEqual(self.digest.html_body, version.html_body)
 
 
 class CommunicationQueueTests(CommunicationPreparationTests):

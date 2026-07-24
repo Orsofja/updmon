@@ -47,7 +47,7 @@ ALLOWED_TEMPLATE_VARIABLES = {
     "package_date",
 }
 
-SAFE_HTML_TAGS = {"p", "br", "ul", "ol", "li", "a", "strong", "em", "b", "i"}
+SAFE_HTML_TAGS = {"p", "br", "ul", "ol", "li", "a", "strong", "em", "b", "i", "h2", "h3"}
 SAFE_URL_SCHEMES = ("http://", "https://", "mailto:")
 
 
