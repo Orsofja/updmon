@@ -3,6 +3,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
 from django.core.exceptions import ValidationError as CoreValidationError
 from django.db.models import Q
+from django.utils import timezone
 
 from .email_preparation import html_to_plain_text, sanitize_html, validate_template_variables
 from .models import ClientDistribution, CuratorAccount, EmailChannel, EmailTemplate, OutgoingEmail, StatusThreshold, UpdateDigest, UpdatePackage
@@ -451,11 +452,23 @@ class ClientDistributionForm(forms.ModelForm):
             "installation_date",
             "payed_till",
             "state",
+            "installation_path",
+            "installation_path_source",
+            "installation_path_confirmed",
         ]
         widgets = {
             "installation_date": forms.DateInput(attrs={"type": "date"}),
             "payed_till": forms.DateInput(attrs={"type": "date"}),
         }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["installation_path"].required = False
+        self.fields["installation_path"].help_text = "Подтвержденный путь установки для файловых инструкций. Если пусто, используются технические данные XML."
+        self.fields["installation_path_source"].required = False
+        self.fields["installation_path_source"].help_text = "Например: XML, звонок клиенту, ручная проверка."
+        self.fields["installation_path_confirmed"].required = False
+        self.fields["installation_path_confirmed"].help_text = "Включайте только после проверки пути для конкретного Distr no."
 
     def clean_distr_no(self):
         raw_value = self.cleaned_data["distr_no"]
@@ -486,6 +499,8 @@ class ClientDistributionForm(forms.ModelForm):
                 raise forms.ValidationError(
                     f"Distr no. {distr_no} уже принадлежит другой записи: {other.client_title or 'без названия'}."
                 )
+        if cleaned.get("installation_path_confirmed") and not str(cleaned.get("installation_path") or "").strip():
+            self.add_error("installation_path", "Укажите путь установки перед подтверждением.")
         return cleaned
 
     def save(self, commit=True):
@@ -504,6 +519,11 @@ class ClientDistributionForm(forms.ModelForm):
             distribution.raw_distr_no = getattr(self, "_raw_distr_no_input", str(self.cleaned_data.get("distr_no", "")).strip())
         if len(getattr(self, "_distr_no_parts", [])) > 1:
             distribution.raw_distr_no = getattr(self, "_raw_distr_no_input", distribution.raw_distr_no)
+        if self.cleaned_data.get("installation_path_confirmed"):
+            if not distribution.installation_path_confirmed_at:
+                distribution.installation_path_confirmed_at = timezone.now()
+        else:
+            distribution.installation_path_confirmed_at = None
         if commit:
             distribution.save()
             self.save_m2m()

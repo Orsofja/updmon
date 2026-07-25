@@ -217,6 +217,9 @@
         <tr><th>Путь к базе</th><td class="contact-cell">{{ distribution.tech_base_path|default:"-" }}</td></tr>
         <tr><th>Receive</th><td class="contact-cell">{{ distribution.tech_receive_dir|default:"-" }}</td></tr>
         <tr><th>Временные файлы</th><td class="contact-cell">{{ distribution.tech_temp_dir|default:"-" }}</td></tr>
+        <tr><th>Подтвержденный путь установки</th><td class="contact-cell">{{ distribution.installation_path|default:"-" }}</td></tr>
+        <tr><th>Источник подтверждения пути</th><td>{{ distribution.installation_path_source|default:"-" }}</td></tr>
+        <tr><th>Путь подтвержден</th><td>{% if distribution.installation_path_confirmed %}Да{% else %}Нет{% endif %}{% if distribution.installation_path_confirmed_at %}, {{ distribution.installation_path_confirmed_at|date:"d.m.Y H:i" }}{% endif %}</td></tr>
         <tr><th>Файл тех. данных</th><td>{{ distribution.tech_info_source_filename|default:"-" }}</td></tr>
         <tr><th>Тех. данные обновлены</th><td>{{ distribution.tech_info_updated_at|date:"d.m.Y H:i"|default:"-" }}</td></tr>
         <tr><th>Дистрибутив без клиента</th><td>{% if distribution.is_placeholder %}Да{% else %}Нет{% endif %}</td></tr>

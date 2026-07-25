@@ -22,7 +22,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from updates.email_preparation import create_email_draft, parse_email_addresses, render_template_text, sanitize_html
+from updates.email_preparation import create_email_draft, parse_email_addresses, receive_path_for_distribution, render_template_text, sanitize_html
 from updates.email_delivery import (
     NormalizedDeliveryEvent,
     is_email_suppressed,
@@ -1202,6 +1202,146 @@ class EmailTemplateManagementUITests(TestCase):
 
         self.assertIn(escape('<img src=x onerror="bad()">'), rendered)
         self.assertNotIn("<img", rendered)
+
+    def test_installation_and_receive_path_variables_are_rendered_safely(self):
+        distribution = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Client",
+            curator_code="10",
+            installation_path=r"C:/Baltikon/",
+            installation_path_confirmed=True,
+        )
+        CuratorAccount.objects.update_or_create(code="10", defaults={"display_name": "Manager", "user": self.manager})
+        template = EmailTemplate.objects.create(
+            name="Path variables",
+            kind=EmailTemplate.TemplateKind.MANUAL_UPDATE,
+            subject="Path {{ receive_path }}",
+            html_body="<p>{{ installation_path }}</p><p>{{ receive_path }}</p>",
+            text_body="{{ installation_path }}\n{{ receive_path }}",
+            created_by=self.manager,
+        )
+        version = template.create_version(created_by=self.manager)
+
+        email = create_email_draft(
+            distribution=distribution,
+            recipient_email="client@example.com",
+            template_version=version,
+            channel=EmailChannel.objects.create(name="file", env_prefix="PATH_TEST", is_active=True),
+            created_by=self.manager,
+            preparation_batch=EmailPreparationBatch.objects.create(created_by=self.manager),
+        )
+
+        self.assertIn(r"C:\Baltikon", email.html_body_snapshot)
+        self.assertIn(r"C:\Baltikon\RECEIVE", email.html_body_snapshot)
+        self.assertNotIn(r"RECEIVE\RECEIVE", email.html_body_snapshot)
+        self.assertNotIn("в папку папку", email.html_body_snapshot)
+
+    def test_manual_update_file_instruction_preview_uses_clean_receive_path(self):
+        CuratorAccount.objects.update_or_create(code="10", defaults={"display_name": "Manager", "user": self.manager})
+        digest = UpdateDigest.objects.create(
+            title="Synthetic digest",
+            update_period="synthetic",
+            html_body="<h2>Что нового в последнем обновлении</h2><ol><li>Тестовый обзор.</li></ol>",
+            text_body="Что нового в последнем обновлении\n\n1. Тестовый обзор.",
+            status=UpdateDigest.DigestStatus.ACTIVE,
+            created_by=self.manager,
+        )
+        digest_version = digest.create_version(created_by=self.manager)
+        template = EmailTemplate.objects.create(
+            name="Manual ZIP instruction",
+            kind=EmailTemplate.TemplateKind.MANUAL_UPDATE,
+            subject="Файлы и инструкция для восстановления обновлений",
+            html_body="<p>Скопируйте эти четыре файла в папку <strong>{{ receive_path }}</strong>.</p>{{ latest_update_digest }}",
+            text_body="Скопируйте эти четыре файла в папку {{ receive_path }}.\n\n{{ latest_update_digest }}",
+            created_by=self.manager,
+        )
+        version = template.create_version(created_by=self.manager)
+        channel = EmailChannel.objects.create(name="file", env_prefix="PATH_PREVIEW", is_active=True)
+        batch = EmailPreparationBatch.objects.create(created_by=self.manager)
+        confirmed = ClientDistribution.objects.create(
+            distr_no="2450",
+            client_title="Confirmed Path",
+            curator_code="10",
+            installation_path=r"C:\Baltikon",
+            installation_path_confirmed=True,
+        )
+        fallback = ClientDistribution.objects.create(distr_no="2451", client_title="Fallback Path", curator_code="10")
+
+        confirmed_email = create_email_draft(
+            distribution=confirmed,
+            recipient_email="confirmed@example.com",
+            template_version=version,
+            digest_version=digest_version,
+            channel=channel,
+            created_by=self.manager,
+            preparation_batch=batch,
+        )
+        fallback_email = create_email_draft(
+            distribution=fallback,
+            recipient_email="fallback@example.com",
+            template_version=version,
+            digest_version=digest_version,
+            channel=channel,
+            created_by=self.manager,
+            preparation_batch=batch,
+        )
+
+        self.assertIn(r"C:\Baltikon\RECEIVE", confirmed_email.html_body_snapshot)
+        self.assertIn(r"C:\Baltikon\RECEIVE", confirmed_email.text_body_snapshot)
+        self.assertIn("RECEIVE внутри папки установленной системы", fallback_email.html_body_snapshot)
+        self.assertIn("RECEIVE внутри папки установленной системы", fallback_email.text_body_snapshot)
+        for email in (confirmed_email, fallback_email):
+            self.assertEqual(email.subject_snapshot, "Файлы и инструкция для восстановления обновлений")
+            self.assertIn("Что нового в последнем обновлении", email.html_body_snapshot)
+            self.assertIn("Что нового в последнем обновлении", email.text_body_snapshot)
+            self.assertNotIn("в папку папку", email.html_body_snapshot)
+            self.assertNotIn("в папку папку", email.text_body_snapshot)
+            self.assertNotIn("{{", email.html_body_snapshot)
+            self.assertNotIn("{{", email.text_body_snapshot)
+            self.assertNotIn("<img", email.html_body_snapshot)
+            self.assertNotIn("tracking", email.html_body_snapshot.lower())
+
+    def test_receive_path_uses_confirmed_installation_path_and_fallback(self):
+        confirmed_c = ClientDistribution.objects.create(
+            distr_no="2444",
+            client_title="Confirmed C",
+            installation_path=r"C:\Baltikon",
+            installation_path_confirmed=True,
+        )
+        confirmed_f = ClientDistribution.objects.create(
+            distr_no="2445",
+            client_title="Confirmed F",
+            installation_path=r"F:\Baltikon\\",
+            installation_path_confirmed=True,
+        )
+        program_files = ClientDistribution.objects.create(
+            distr_no="2446",
+            client_title="Program Files",
+            installation_path=r"C:\Program Files\Baltikon",
+            installation_path_confirmed=True,
+        )
+        already_receive = ClientDistribution.objects.create(
+            distr_no="2447",
+            client_title="Already Receive",
+            installation_path=r"C:\Baltikon\RECEIVE\\",
+            installation_path_confirmed=True,
+        )
+        unconfirmed = ClientDistribution.objects.create(
+            distr_no="2448",
+            client_title="Unconfirmed",
+            installation_path=r"D:\Baltikon",
+            installation_path_confirmed=False,
+        )
+        empty = ClientDistribution.objects.create(distr_no="2449", client_title="Empty")
+
+        fallback = "RECEIVE внутри папки установленной системы «Консультант-Бухгалтер»"
+        self.assertEqual(receive_path_for_distribution(confirmed_c), r"C:\Baltikon\RECEIVE")
+        self.assertEqual(receive_path_for_distribution(confirmed_f), r"F:\Baltikon\RECEIVE")
+        self.assertEqual(receive_path_for_distribution(program_files), r"C:\Program Files\Baltikon\RECEIVE")
+        self.assertEqual(receive_path_for_distribution(already_receive), r"C:\Baltikon\RECEIVE")
+        self.assertEqual(receive_path_for_distribution(unconfirmed), fallback)
+        self.assertEqual(receive_path_for_distribution(empty), fallback)
+        self.assertNotIn("папку", receive_path_for_distribution(empty))
 
     def test_manual_plain_text_is_not_overwritten_when_auto_text_disabled(self):
         self.client.login(username="manager", password="password")

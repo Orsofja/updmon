@@ -35,6 +35,7 @@ ANY_TEMPLATE_RE = re.compile(r"{[%#].*?[#%]}|{{\s*([^}]+?)\s*}}", re.DOTALL)
 ALLOWED_TEMPLATE_VARIABLES = {
     "client_name",
     "distribution_no",
+    "installation_path",
     "last_update_date",
     "days_since_update",
     "curator_name",
@@ -45,6 +46,7 @@ ALLOWED_TEMPLATE_VARIABLES = {
     "latest_update_digest",
     "package_title",
     "package_date",
+    "receive_path",
 }
 
 SAFE_HTML_TAGS = {"p", "br", "ul", "ol", "li", "a", "strong", "em", "b", "i", "h2", "h3"}
@@ -115,6 +117,28 @@ def validate_template_variables(*texts: str) -> None:
                 raise ValidationError(f"Неизвестная переменная шаблона: {variable}.")
 
 
+def normalize_windows_path(value: str) -> str:
+    path = (value or "").strip().replace("/", "\\")
+    while path.endswith("\\") and len(path) > 3:
+        path = path[:-1]
+    return path
+
+
+def installation_path_for_distribution(distribution: ClientDistribution) -> str:
+    if distribution.installation_path_confirmed and distribution.installation_path:
+        return normalize_windows_path(distribution.installation_path)
+    return ""
+
+
+def receive_path_for_distribution(distribution: ClientDistribution) -> str:
+    base_path = installation_path_for_distribution(distribution)
+    if not base_path:
+        return "RECEIVE внутри папки установленной системы «Консультант-Бухгалтер»"
+    if base_path.lower().endswith("\\receive"):
+        return base_path
+    return f"{base_path}\\RECEIVE"
+
+
 class SafeHtmlSanitizer(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -175,9 +199,11 @@ def build_template_context(distribution: ClientDistribution, digest_version: Upd
     status = get_update_status(distribution)
     curator = CuratorAccount.objects.filter(code=distribution.curator_code).first()
     latest_update_date = status.last_update_at.strftime("%d.%m.%Y") if status.last_update_at else ""
+    installation_path = installation_path_for_distribution(distribution)
     return {
         "client_name": distribution.client_title or "клиент",
         "distribution_no": distribution.distr_no,
+        "installation_path": installation_path or "каталог установки «Консультант-Бухгалтер»",
         "last_update_date": latest_update_date,
         "days_since_update": "" if status.days_without_update is None else str(status.days_without_update),
         "curator_name": curator.display_name if curator else distribution.curator_name,
@@ -188,6 +214,7 @@ def build_template_context(distribution: ClientDistribution, digest_version: Upd
         "latest_update_digest": sanitize_html(digest_version.html_body) if digest_version else "",
         "package_title": package.title if package else "",
         "package_date": package.valid_from.strftime("%d.%m.%Y") if package else "",
+        "receive_path": receive_path_for_distribution(distribution),
     }
 
 

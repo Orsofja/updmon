@@ -1191,6 +1191,10 @@ class InterfaceTests(TestCase):
             tech_base_path=r"C:\Baltikon\\",
             tech_receive_dir=r"C:\Baltikon\RECEIVE\\",
             tech_temp_dir=r"C:\Users\HP\AppData\Local\Temp\\",
+            installation_path=r"C:\Baltikon",
+            installation_path_source="manual check",
+            installation_path_confirmed=True,
+            installation_path_confirmed_at=timezone.now(),
         )
 
         list_response = self.client.get(reverse("distribution_list"))
@@ -1205,6 +1209,8 @@ class InterfaceTests(TestCase):
         self.assertContains(detail_response, "Google Chrome")
         self.assertContains(detail_response, "Outlook")
         self.assertContains(detail_response, r"C:\Baltikon\\")
+        self.assertContains(detail_response, "Подтвержденный путь установки")
+        self.assertContains(detail_response, "manual check")
 
     def test_distribution_tables_show_only_network_versions(self):
         self.user.is_staff = True
