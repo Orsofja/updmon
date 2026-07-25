@@ -5,6 +5,7 @@ import difflib
 from collections import defaultdict
 from datetime import timedelta
 from urllib.parse import urlencode
+from uuid import uuid4
 
 import openpyxl
 from django.contrib import messages
@@ -30,13 +31,14 @@ from .email_preparation import (
     ALLOWED_TEMPLATE_VARIABLES,
     accessible_distributions_for_user,
     create_email_draft,
+    ensure_user_can_access_distribution,
     html_to_plain_text,
     parse_email_addresses,
+    preview_fingerprint,
     recommended_template_kind,
     render_email_snapshot,
     render_template_text,
     sanitize_html,
-    snapshot_fingerprint,
     validate_template_variables,
 )
 from .email_queue import MailQueueError, queue_confirmed_emails, retry_email, validate_safe_mail_configuration
@@ -1252,8 +1254,35 @@ def communication_distribution_ids_from_request(request) -> list[int]:
     return ids
 
 
+def can_prepare_emails(user) -> bool:
+    return bool(user.is_authenticated and (user.is_staff or user.is_superuser or user.has_perm("updates.prepare_email")))
+
+
+def ensure_user_can_prepare_email(user) -> None:
+    if not can_prepare_emails(user):
+        raise PermissionDenied("Нет права на подготовку писем.")
+
+
+def ensure_user_can_access_email(user, email: OutgoingEmail) -> None:
+    if user.is_staff or user.is_superuser:
+        return
+    if email.created_by_id != user.id:
+        raise PermissionDenied("Нет доступа к этому письму.")
+    ensure_user_can_access_distribution(user, email.distribution)
+
+
+def ensure_user_can_access_batch(user, batch: EmailPreparationBatch) -> None:
+    if user.is_staff or user.is_superuser:
+        return
+    if batch.created_by_id != user.id:
+        raise PermissionDenied("Нет доступа к этой подготовке писем.")
+    for email in batch.emails.select_related("distribution"):
+        ensure_user_can_access_email(user, email)
+
+
 @login_required
 def communication_prepare(request):
+    ensure_user_can_prepare_email(request.user)
     distribution_ids = communication_distribution_ids_from_request(request)
     distributions = list(accessible_distributions_for_user(request.user, distribution_ids))
     inaccessible_count = max(len(set(distribution_ids)) - len({item.pk for item in distributions}), 0)
@@ -1302,10 +1331,18 @@ def communication_prepare(request):
     initial_channel = EmailChannel.objects.filter(is_active=True).order_by("name").first()
     initial_digest = UpdateDigest.objects.filter(status=UpdateDigest.DigestStatus.ACTIVE, versions__isnull=False).distinct().order_by("-updated_at").first()
     initial_package = active_email_package()
+    if initial_template is None or initial_template.kind != EmailTemplate.TemplateKind.MANUAL_UPDATE:
+        initial_package = None
 
     if request.method == "POST" and request.POST.get("prepare_action") == "create":
         form = EmailPreparationForm(request.POST, email_choices=email_choices, user=request.user)
         if form.is_valid():
+            prepare_token = form.cleaned_data.get("prepare_token", "")
+            prepare_tokens = request.session.setdefault("email_prepare_tokens", {})
+            existing_batch_id = prepare_tokens.get(prepare_token) if prepare_token else None
+            if existing_batch_id and EmailPreparationBatch.objects.filter(pk=existing_batch_id, created_by=request.user).exists():
+                messages.info(request, "Эта подготовка уже создана. Открыт существующий предпросмотр.")
+                return redirect("communication_preview_batch", batch_id=existing_batch_id)
             selected_tokens = form.cleaned_data["selected_emails"]
             token_map = {f"{distribution.pk}:{address}": (distribution, address) for distribution in distributions for address in parse_email_addresses(distribution.email)["valid"]}
             selected_pairs = [token_map[token] for token in selected_tokens if token in token_map]
@@ -1353,6 +1390,10 @@ def communication_prepare(request):
                         metadata={"batch_id": batch.pk, "count": len(created_emails)},
                     )
                     messages.success(request, f"Черновики подготовлены: {len(created_emails)}.")
+                    if prepare_token:
+                        prepare_tokens[prepare_token] = batch.pk
+                        request.session["email_prepare_tokens"] = prepare_tokens
+                        request.session.modified = True
                     return redirect("communication_preview_batch", batch_id=batch.pk)
         if form.errors:
             log_user_action(
@@ -1364,6 +1405,7 @@ def communication_prepare(request):
             )
     else:
         initial = {
+            "prepare_token": uuid4().hex,
             "distributions": ",".join(str(item.pk) for item in distributions),
             "selected_emails": [item["value"] for item in email_choices],
             "template": initial_template.pk if initial_template else None,
@@ -1393,7 +1435,9 @@ def communication_prepare(request):
 
 @login_required
 def communication_preview_batch(request, batch_id):
+    ensure_user_can_prepare_email(request.user)
     batch = get_object_or_404(EmailPreparationBatch, pk=batch_id)
+    ensure_user_can_access_batch(request.user, batch)
     emails = list(batch.emails.select_related("distribution", "channel", "template_version__template", "digest_version__digest", "package").order_by("distribution__client_title", "recipient_email"))
     for email in emails:
         if email.status == OutgoingEmail.Status.DRAFT:
@@ -1411,8 +1455,9 @@ def communication_preview_batch(request, batch_id):
         "updates/communication_preview.html",
         {
             "batch": batch,
-            "emails": [{"email": email, "fingerprint": snapshot_fingerprint(email)} for email in emails],
+            "emails": [{"email": email, "fingerprint": preview_fingerprint(email)} for email in emails],
             "total_emails": len(emails),
+            "can_queue_emails": request.user.is_superuser or request.user.has_perm("updates.queue_test_email"),
             "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
             "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
             "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,
@@ -1422,7 +1467,9 @@ def communication_preview_batch(request, batch_id):
 
 @login_required
 def communication_edit_email(request, pk):
+    ensure_user_can_prepare_email(request.user)
     email = get_object_or_404(OutgoingEmail.objects.select_related("distribution", "preparation_batch"), pk=pk)
+    ensure_user_can_access_email(request.user, email)
     if email.status in OutgoingEmail.LOCKED_STATUSES:
         messages.error(request, "Подтвержденный снимок письма нельзя изменить.")
         return redirect("communication_preview_batch", batch_id=email.preparation_batch_id)
@@ -1451,10 +1498,16 @@ def communication_edit_email(request, pk):
 @login_required
 @require_POST
 def communication_confirm_batch(request, batch_id):
+    ensure_user_can_prepare_email(request.user)
     batch = get_object_or_404(EmailPreparationBatch, pk=batch_id)
-    emails = batch.emails.select_related("distribution")
+    ensure_user_can_access_batch(request.user, batch)
+    emails = list(batch.emails.select_related("distribution", "template_version__template", "digest_version__digest", "package"))
+    confirmable_emails = [email for email in emails if email.status != OutgoingEmail.Status.CANCELLED]
+    if not confirmable_emails:
+        messages.error(request, "Нет писем для подтверждения.")
+        return redirect("communication_preview_batch", batch_id=batch.pk)
     confirmed = 0
-    for email in emails:
+    for email in confirmable_emails:
         posted_fingerprint = request.POST.get(f"fingerprint_{email.pk}", "")
         if email.status != OutgoingEmail.Status.PREVIEWED:
             log_user_action(
@@ -1467,7 +1520,7 @@ def communication_confirm_batch(request, batch_id):
             )
             messages.error(request, "Есть письма без свежего предпросмотра. Откройте предпросмотр заново.")
             return redirect("communication_preview_batch", batch_id=batch.pk)
-        if not posted_fingerprint or posted_fingerprint != snapshot_fingerprint(email):
+        if not posted_fingerprint or posted_fingerprint != preview_fingerprint(email):
             log_user_action(
                 actor=request.user,
                 action_type=UserActionLog.ActionType.EMAIL_FAILED,
@@ -1478,7 +1531,7 @@ def communication_confirm_batch(request, batch_id):
             )
             messages.error(request, "Предпросмотр устарел. Проверьте письма заново.")
             return redirect("communication_preview_batch", batch_id=batch.pk)
-    for email in emails:
+    for email in confirmable_emails:
         try:
             create_attachment_snapshot(email, actor=request.user)
         except (PackageValidationError, ValidationError) as exc:
@@ -1491,7 +1544,14 @@ def communication_confirm_batch(request, batch_id):
             action_type=UserActionLog.ActionType.EMAIL_CONFIRMED,
             title="Письмо подтверждено",
             distribution=email.distribution,
-            metadata={"email_id": email.pk, "batch_id": batch.pk},
+            metadata={
+                "email_id": email.pk,
+                "batch_id": batch.pk,
+                "template_version_id": email.template_version_id,
+                "digest_version_id": email.digest_version_id,
+                "package_id": email.package_id,
+                "has_attachment": bool(email.package_id),
+            },
         )
     messages.success(request, f"Подтверждено писем: {confirmed}. В очередь они пока не ставятся.")
     return redirect("communication_preview_batch", batch_id=batch.pk)
@@ -1500,7 +1560,9 @@ def communication_confirm_batch(request, batch_id):
 @login_required
 @require_POST
 def communication_cancel_email(request, pk):
+    ensure_user_can_prepare_email(request.user)
     email = get_object_or_404(OutgoingEmail.objects.select_related("distribution", "preparation_batch"), pk=pk)
+    ensure_user_can_access_email(request.user, email)
     if email.status in {OutgoingEmail.Status.DELIVERED, OutgoingEmail.Status.SUBMITTED}:
         return HttpResponseBadRequest("Нельзя отменить письмо после передачи SMTP.")
     if email.status != OutgoingEmail.Status.CANCELLED:

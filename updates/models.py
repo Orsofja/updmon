@@ -660,6 +660,7 @@ class OutgoingEmail(TimeStampedModel):
             models.Index(fields=["recipient_email"], name="upd_email_recipient_idx"),
         ]
         permissions = [
+            ("prepare_email", "Can prepare email previews"),
             ("queue_test_email", "Can put confirmed email into test queue"),
             ("retry_test_email", "Can retry test email"),
             ("download_test_email_file", "Can download test email file"),

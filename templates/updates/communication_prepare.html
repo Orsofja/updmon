@@ -52,6 +52,7 @@
 <form method="post" class="panel">
     {% csrf_token %}
     <input type="hidden" name="prepare_action" value="create">
+    {{ form.prepare_token }}
     {{ form.distributions }}
 
     {% if form.non_field_errors %}

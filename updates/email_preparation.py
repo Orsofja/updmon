@@ -235,6 +235,68 @@ def snapshot_fingerprint(email: OutgoingEmail) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def latest_template_version_id_for_email(email: OutgoingEmail) -> int | None:
+    if not email.template_version_id:
+        return None
+    return (
+        EmailTemplateVersion.objects.filter(template_id=email.template_version.template_id)
+        .order_by("-version_number", "-id")
+        .values_list("id", flat=True)
+        .first()
+    )
+
+
+def latest_digest_version_id_for_email(email: OutgoingEmail) -> int | None:
+    if not email.digest_version_id:
+        return None
+    return (
+        UpdateDigestVersion.objects.filter(digest_id=email.digest_version.digest_id)
+        .order_by("-version_number", "-id")
+        .values_list("id", flat=True)
+        .first()
+    )
+
+
+def preview_fingerprint(email: OutgoingEmail) -> str:
+    package_payload = None
+    if email.package_id:
+        package = email.package
+        package_payload = {
+            "status": package.status,
+            "email_usable": package.email_usable,
+            "package_fingerprint": package.package_fingerprint,
+            "zip_filename": package.zip_filename,
+            "zip_size": package.zip_size,
+            "zip_sha256": package.zip_sha256,
+        }
+    distribution = email.distribution
+    distribution_payload = {
+        "id": distribution.pk,
+        "distr_no": distribution.distr_no,
+        "client_title": distribution.client_title,
+        "contact_name": distribution.contact_name,
+        "phone": distribution.phone,
+        "email": distribution.email,
+        "curator_code": distribution.curator_code,
+        "state": distribution.state,
+        "payed_till": distribution.payed_till.isoformat() if distribution.payed_till else "",
+        "updated_at": distribution.updated_at.isoformat() if distribution.updated_at else "",
+        "source_row_hash": distribution.source_row_hash,
+        "manual_overrides": distribution.manual_overrides,
+    }
+    payload = {
+        "snapshot": snapshot_fingerprint(email),
+        "distribution": distribution_payload,
+        "latest_template_version_id": latest_template_version_id_for_email(email),
+        "latest_digest_version_id": latest_digest_version_id_for_email(email),
+        "from_name": getattr(settings, "EMAIL_FROM_NAME", ""),
+        "from_email": getattr(settings, "EMAIL_FROM_ADDRESS", ""),
+        "reply_to": getattr(settings, "EMAIL_REPLY_TO", ""),
+        "package": package_payload,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
 def create_email_draft(
     *,
     distribution: ClientDistribution,

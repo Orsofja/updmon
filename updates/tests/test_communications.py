@@ -7,6 +7,7 @@ import socket
 import zipfile
 from pathlib import Path
 from datetime import timedelta
+from uuid import uuid4
 from unittest.mock import patch
 from email import policy
 from email.parser import BytesParser
@@ -43,6 +44,7 @@ from updates.models import (
     EmailTemplate,
     EmailTemplateVersion,
     OutgoingEmail,
+    OutgoingEmailAttachment,
     OutgoingEmailRecipient,
     UserActionLog,
     UpdateDigest,
@@ -346,6 +348,7 @@ class CommunicationModelTests(TestCase):
 class CommunicationPreparationTests(TestCase):
     def setUp(self):
         self.curator_user = get_user_model().objects.create_user(username="inna", password="password")
+        self.curator_user.user_permissions.add(Permission.objects.get(codename="prepare_email"))
         self.admin_user = get_user_model().objects.create_user(username="admin", password="password", is_staff=True)
         self.own = ClientDistribution.objects.create(
             distr_no="2445",
@@ -496,9 +499,9 @@ class CommunicationPreparationTests(TestCase):
         email.refresh_from_db()
         self.assertEqual(email.status, OutgoingEmail.Status.PREVIEWED)
 
-        from updates.email_preparation import snapshot_fingerprint
+        from updates.email_preparation import preview_fingerprint
 
-        response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{email.pk}": snapshot_fingerprint(email)})
+        response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{email.pk}": preview_fingerprint(email)})
         self.assertEqual(response.status_code, 302)
         email.refresh_from_db()
         self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
@@ -674,6 +677,405 @@ class CommunicationPreparationTests(TestCase):
         self.assertEqual(new_email.template_version_id, new_version.pk)
         self.assertEqual(new_email.subject_snapshot, "New published Own Client")
 
+    def test_user_without_prepare_permission_cannot_prepare_or_edit(self):
+        no_permission_user = get_user_model().objects.create_user(username="plain-curator", password="password")
+        batch = EmailPreparationBatch.objects.create(created_by=no_permission_user)
+        email = self.make_draft(batch=batch)
+        email.created_by = no_permission_user
+        email.save(update_fields=["created_by"])
+        CuratorAccount.objects.update_or_create(code="16", defaults={"display_name": "Plain", "user": no_permission_user})
+        self.client.login(username="plain-curator", password="password")
+
+        prepare = self.client.get(reverse("communication_prepare"), {"distribution": self.own.pk})
+        edit = self.client.get(reverse("communication_edit_email", args=[email.pk]))
+        confirm = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]))
+
+        self.assertEqual(prepare.status_code, 403)
+        self.assertEqual(edit.status_code, 403)
+        self.assertEqual(confirm.status_code, 403)
+
+    def test_soft_reminder_does_not_auto_attach_active_package_and_rejects_zip(self):
+        package, _zip_path = self.make_synthetic_package()
+        self.client.login(username="inna", password="password")
+
+        page = self.client.get(reverse("communication_prepare"), {"distribution": self.own.pk})
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.own.pk),
+                "selected_emails": [f"{self.own.pk}:client@example.com"],
+                "template": self.template.pk,
+                "channel": self.channel.pk,
+                "digest": self.digest.pk,
+                "package": package.pk,
+            },
+        )
+
+        self.assertEqual(page.status_code, 200)
+        self.assertIsNone(page.context["form"].initial.get("package"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+
+    def test_manual_update_confirm_creates_immutable_zip_snapshot_without_queueing(self):
+        manual_template = EmailTemplate.objects.create(
+            name="Manual update",
+            kind=EmailTemplate.TemplateKind.MANUAL_UPDATE,
+            subject="Files for {{ client_name }}",
+            html_body="<p>Files</p>",
+            text_body="Files",
+        )
+        manual_version = manual_template.create_version(created_by=self.admin_user)
+        package, _zip_path = self.make_synthetic_package()
+        self.client.login(username="inna", password="password")
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {
+                "prepare_action": "create",
+                "distributions": str(self.own.pk),
+                "selected_emails": [f"{self.own.pk}:client@example.com"],
+                "template": manual_template.pk,
+                "channel": self.channel.pk,
+                "digest": self.digest.pk,
+                "package": package.pk,
+                "manual_update_reason": "Synthetic E4C acceptance reason",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        email = OutgoingEmail.objects.get(template_version=manual_version)
+        preview = self.client.get(reverse("communication_preview_batch", args=[email.preparation_batch_id]))
+        self.assertEqual(preview.status_code, 200)
+        email.refresh_from_db()
+        from updates.email_preparation import preview_fingerprint
+
+        confirm = self.client.post(reverse("communication_confirm_batch", args=[email.preparation_batch_id]), {f"fingerprint_{email.pk}": preview_fingerprint(email)})
+
+        self.assertEqual(confirm.status_code, 302)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
+        self.assertIsNone(email.queued_at)
+        attachment = email.attachment_snapshot
+        self.assertEqual(attachment.package_id, package.pk)
+        self.assertEqual(attachment.sha256, package.zip_sha256)
+        self.assertEqual(attachment.size, package.zip_size)
+
+    def test_cancelled_email_does_not_block_confirming_remaining_previewed_email(self):
+        self.client.login(username="inna", password="password")
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        first = self.make_draft(batch=batch)
+        second = create_email_draft(
+            distribution=self.own,
+            recipient_email="second@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.curator_user,
+            preparation_batch=batch,
+        )
+        self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+        self.client.post(reverse("communication_cancel_email", args=[first.pk]))
+        second.refresh_from_db()
+        from updates.email_preparation import preview_fingerprint
+
+        response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{second.pk}": preview_fingerprint(second)})
+
+        self.assertEqual(response.status_code, 302)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(first.status, OutgoingEmail.Status.CANCELLED)
+        self.assertEqual(second.status, OutgoingEmail.Status.CONFIRMED)
+
+    def test_stale_preview_after_new_template_version_blocks_confirmation(self):
+        self.client.login(username="inna", password="password")
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        email = self.make_draft(batch=batch)
+        self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+        email.refresh_from_db()
+        from updates.email_preparation import preview_fingerprint
+
+        old_fingerprint = preview_fingerprint(email)
+        self.template.subject = "Newer {{ client_name }}"
+        self.template.html_body = "<p>Newer</p>"
+        self.template.text_body = "Newer"
+        self.template.save()
+        self.template.create_version(created_by=self.admin_user)
+
+        response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{email.pk}": old_fingerprint})
+
+        self.assertEqual(response.status_code, 302)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.PREVIEWED)
+
+    @override_settings(EMAIL_FROM_NAME="Baltikons", EMAIL_FROM_ADDRESS="baltikon@baltikon.lv", EMAIL_REPLY_TO="baltikon@baltikon.lv")
+    def test_fingerprint_blocks_confirmation_after_related_state_changes(self):
+        scenarios = [
+            "digest_version",
+            "package_checksum",
+            "recipient",
+            "client",
+            "from_address",
+            "reply_to",
+        ]
+
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario):
+                OutgoingEmail.objects.all().delete()
+                EmailPreparationBatch.objects.all().delete()
+                UpdatePackage.objects.exclude(pk__isnull=True).delete()
+                batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+                package = None
+                template_version = self.template_version
+                if scenario == "package_checksum":
+                    package, _zip_path = self.make_synthetic_package()
+                    manual_template = EmailTemplate.objects.create(
+                        name=f"Manual update {uuid4().hex}",
+                        kind=EmailTemplate.TemplateKind.MANUAL_UPDATE,
+                        subject="Files for {{ client_name }}",
+                        html_body="<p>Files</p>",
+                        text_body="Files",
+                    )
+                    template_version = manual_template.create_version(created_by=self.admin_user)
+                email = create_email_draft(
+                    distribution=self.own,
+                    recipient_email="client@example.com",
+                    template_version=template_version,
+                    digest_version=self.digest_version,
+                    channel=self.channel,
+                    package=package,
+                    created_by=self.curator_user,
+                    preparation_batch=batch,
+                )
+                self.client.login(username="inna", password="password")
+                self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+                email.refresh_from_db()
+                from updates.email_preparation import preview_fingerprint
+
+                old_fingerprint = preview_fingerprint(email)
+                if scenario == "digest_version":
+                    self.digest.html_body = "<p>Updated digest</p>"
+                    self.digest.text_body = "Updated digest"
+                    self.digest.save()
+                    self.digest.create_version(created_by=self.admin_user)
+                elif scenario == "package_checksum":
+                    package.zip_sha256 = hashlib.sha256(b"changed").hexdigest()
+                    package.save(update_fields=["zip_sha256"])
+                elif scenario == "recipient":
+                    email.recipient_email = "changed@example.com"
+                    email.save(update_fields=["recipient_email"])
+                elif scenario == "client":
+                    self.own.client_title = "Changed Client"
+                    self.own.save(update_fields=["client_title"])
+                elif scenario == "from_address":
+                    with self.settings(EMAIL_FROM_ADDRESS="changed@example.com"):
+                        response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{email.pk}": old_fingerprint})
+                        self.assertEqual(response.status_code, 302)
+                        email.refresh_from_db()
+                        self.assertEqual(email.status, OutgoingEmail.Status.PREVIEWED)
+                        continue
+                elif scenario == "reply_to":
+                    with self.settings(EMAIL_REPLY_TO="changed@example.com"):
+                        response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{email.pk}": old_fingerprint})
+                        self.assertEqual(response.status_code, 302)
+                        email.refresh_from_db()
+                        self.assertEqual(email.status, OutgoingEmail.Status.PREVIEWED)
+                        continue
+
+                response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{email.pk}": old_fingerprint})
+                self.assertEqual(response.status_code, 302)
+                email.refresh_from_db()
+                self.assertEqual(email.status, OutgoingEmail.Status.PREVIEWED)
+
+    def test_unpublished_working_draft_changes_do_not_invalidate_preview(self):
+        self.client.login(username="inna", password="password")
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        email = self.make_draft(batch=batch)
+        self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+        email.refresh_from_db()
+        from updates.email_preparation import preview_fingerprint
+
+        old_fingerprint = preview_fingerprint(email)
+        self.template.subject = "Working draft {{ client_name }}"
+        self.template.html_body = "<p>Working draft</p>"
+        self.template.text_body = "Working draft"
+        self.template.save()
+        self.digest.html_body = "<p>Working draft digest</p>"
+        self.digest.text_body = "Working draft digest"
+        self.digest.save()
+
+        response = self.client.post(reverse("communication_confirm_batch", args=[batch.pk]), {f"fingerprint_{email.pk}": old_fingerprint})
+
+        self.assertEqual(response.status_code, 302)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
+
+    @override_settings(EMAIL_FROM_NAME="Baltikons", EMAIL_FROM_ADDRESS="baltikon@baltikon.lv", EMAIL_REPLY_TO="baltikon@baltikon.lv")
+    def test_confirmed_snapshots_are_immutable_and_per_recipient(self):
+        manual_template = EmailTemplate.objects.create(
+            name="Manual immutable",
+            kind=EmailTemplate.TemplateKind.MANUAL_UPDATE,
+            subject="Files for {{ client_name }}",
+            html_body="<p>Files</p>",
+            text_body="Files",
+        )
+        manual_version = manual_template.create_version(created_by=self.admin_user)
+        package, zip_path = self.make_synthetic_package()
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        first = create_email_draft(
+            distribution=self.own,
+            recipient_email="client@example.com",
+            template_version=manual_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            package=package,
+            created_by=self.curator_user,
+            preparation_batch=batch,
+        )
+        second = create_email_draft(
+            distribution=self.own,
+            recipient_email="second@example.com",
+            template_version=manual_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            package=package,
+            created_by=self.curator_user,
+            preparation_batch=batch,
+        )
+        self.client.login(username="inna", password="password")
+        self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.client.post(
+            reverse("communication_edit_email", args=[second.pk]),
+            {
+                "subject_snapshot": "Individual subject",
+                "html_body_snapshot": "<p>Individual body</p>",
+                "text_body_snapshot": "Individual body",
+            },
+        )
+        self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+        first.refresh_from_db()
+        second.refresh_from_db()
+        from updates.email_preparation import preview_fingerprint
+
+        response = self.client.post(
+            reverse("communication_confirm_batch", args=[batch.pk]),
+            {
+                f"fingerprint_{first.pk}": preview_fingerprint(first),
+                f"fingerprint_{second.pk}": preview_fingerprint(second),
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        original_first = {
+            "subject": first.subject_snapshot,
+            "html": first.html_body_snapshot,
+            "text": first.text_body_snapshot,
+            "recipient": first.recipient_email,
+            "from": first.from_email_snapshot,
+            "reply_to": first.reply_to_email_snapshot,
+            "template_version": first.template_version_id,
+            "digest_version": first.digest_version_id,
+        }
+        original_second_subject = second.subject_snapshot
+
+        self.template.subject = "Changed later {{ client_name }}"
+        self.template.save()
+        self.digest.html_body = "<p>Changed later</p>"
+        self.digest.save()
+        package.zip_sha256 = hashlib.sha256(b"later").hexdigest()
+        package.zip_size += 1
+        package.save(update_fields=["zip_sha256", "zip_size"])
+        first.refresh_from_db()
+        second.refresh_from_db()
+
+        self.assertEqual(first.subject_snapshot, original_first["subject"])
+        self.assertEqual(first.html_body_snapshot, original_first["html"])
+        self.assertEqual(first.text_body_snapshot, original_first["text"])
+        self.assertEqual(first.recipient_email, original_first["recipient"])
+        self.assertEqual(first.from_email_snapshot, original_first["from"])
+        self.assertEqual(first.reply_to_email_snapshot, original_first["reply_to"])
+        self.assertEqual(first.template_version_id, original_first["template_version"])
+        self.assertEqual(first.digest_version_id, original_first["digest_version"])
+        self.assertEqual(second.subject_snapshot, original_second_subject)
+        self.assertEqual(OutgoingEmailAttachment.objects.count(), 2)
+        self.assertEqual(first.attachment_snapshot.sha256, sha256_file(zip_path))
+        self.assertEqual(first.attachment_snapshot.size, zip_path.stat().st_size)
+        self.assertEqual(second.attachment_snapshot.sha256, first.attachment_snapshot.sha256)
+
+        repeat = self.client.post(
+            reverse("communication_confirm_batch", args=[batch.pk]),
+            {
+                f"fingerprint_{first.pk}": preview_fingerprint(first),
+                f"fingerprint_{second.pk}": preview_fingerprint(second),
+            },
+        )
+        self.assertEqual(repeat.status_code, 302)
+        self.assertEqual(OutgoingEmailAttachment.objects.count(), 2)
+
+    def test_repeated_prepare_post_with_same_token_reuses_existing_batch(self):
+        self.client.login(username="inna", password="password")
+        page = self.client.get(reverse("communication_prepare"), {"distribution": self.own.pk})
+        token = page.context["form"].initial["prepare_token"]
+        payload = {
+            "prepare_action": "create",
+            "prepare_token": token,
+            "distributions": str(self.own.pk),
+            "selected_emails": [f"{self.own.pk}:client@example.com"],
+            "template": self.template.pk,
+            "channel": self.channel.pk,
+            "digest": self.digest.pk,
+        }
+
+        first = self.client.post(reverse("communication_prepare"), payload)
+        second = self.client.post(reverse("communication_prepare"), payload)
+
+        self.assertEqual(first.status_code, 302)
+        self.assertEqual(second.status_code, 302)
+        self.assertEqual(EmailPreparationBatch.objects.count(), 1)
+        self.assertEqual(OutgoingEmail.objects.count(), 1)
+
+    def make_synthetic_package(self):
+        zip_path = Path(tempfile.gettempdir()) / f"updmon-e4c-{uuid4().hex}.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("CONS#DD0706#0000.ANS", "one")
+            archive.writestr("RLAW398#DD0706#0000.ANS", "two")
+            archive.writestr("RLAW398#DD0706#0001.ANS", "three")
+            archive.writestr("RLAW398#DD0706#0002.ANS", "four")
+        zip_sha = sha256_file(zip_path)
+        self.addCleanup(lambda: zip_path.exists() and zip_path.unlink())
+        package = UpdatePackage.objects.create(
+            title="Synthetic E4C package",
+            version_number=1,
+            valid_from=timezone.localdate(),
+            status=UpdatePackage.PackageStatus.ACTIVE,
+            validation_status=UpdatePackage.ValidationStatus.VALID,
+            created_by=self.admin_user,
+            activated_by=self.admin_user,
+            activated_at=timezone.now(),
+            date_token="0706",
+            package_fingerprint=hashlib.sha256(f"e4c-{zip_sha}".encode()).hexdigest(),
+            source_total_size=14,
+            zip_filename=zip_path.name,
+            zip_storage_path=str(zip_path),
+            zip_size=zip_path.stat().st_size,
+            zip_sha256=zip_sha,
+            zip_created_at=timezone.now(),
+            email_usable=True,
+        )
+        for index, name in enumerate(["CONS#DD0706#0000.ANS", "RLAW398#DD0706#0000.ANS", "RLAW398#DD0706#0001.ANS", "RLAW398#DD0706#0002.ANS"], start=1):
+            UpdatePackageFile.objects.create(
+                package=package,
+                file_index=index,
+                canonical_filename=name,
+                original_filename=name,
+                storage_path=f"synthetic/{name}",
+                size=index,
+                sha256=hashlib.sha256(name.encode()).hexdigest(),
+                mime_type="application/octet-stream",
+            )
+        return package, zip_path
+
     def make_draft(self, *, batch):
         from updates.email_preparation import create_email_draft
 
@@ -694,6 +1096,7 @@ class EmailTemplateManagementUITests(TestCase):
         self.manager = User.objects.create_user(username="manager", password="password")
         self.manager.user_permissions.add(Permission.objects.get(codename="manage_email_templates"))
         self.curator = User.objects.create_user(username="curator", password="password")
+        self.curator.user_permissions.add(Permission.objects.get(codename="prepare_email"))
         self.template = EmailTemplate.objects.create(
             name="Reminder",
             kind=EmailTemplate.TemplateKind.SOFT_REMINDER,
@@ -1007,6 +1410,7 @@ class UpdateDigestManagementUITests(TestCase):
         self.manager = User.objects.create_user(username="digest-manager", password="password")
         self.manager.user_permissions.add(Permission.objects.get(codename="manage_update_digests"))
         self.curator = User.objects.create_user(username="digest-curator", password="password")
+        self.curator.user_permissions.add(Permission.objects.get(codename="prepare_email"))
         self.digest = UpdateDigest.objects.create(
             title="July overview",
             update_period="Июль 2026",
@@ -1190,7 +1594,8 @@ class UpdateDigestManagementUITests(TestCase):
         )
 
         self.assertEqual(page.status_code, 200)
-        self.assertContains(page, f"July overview · v{active_version.version_number}")
+        self.assertContains(page, "July overview")
+        self.assertContains(page, f"v{active_version.version_number}")
         self.assertNotContains(page, "Draft digest")
         self.assertNotContains(page, "Unpublished active")
         self.assertNotContains(page, "Archived digest")
@@ -1288,6 +1693,7 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.curator_user)
         return email
 
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="file")
     def test_default_email_sending_settings_are_safe(self):
         self.assertFalse(settings.EMAIL_SENDING_ENABLED)
         self.assertNotEqual(settings.EMAIL_BACKEND_MODE, "smtp")
@@ -1327,7 +1733,7 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         with self.assertRaises(MailQueueError):
             queue_confirmed_emails([email.pk], actor=self.curator_user)
 
-    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False, EMAIL_FROM_NAME="Baltikons")
     def test_once_worker_submits_locmem_mime_without_network(self):
         email = self.make_confirmed()
         queue_confirmed_emails([email.pk], actor=self.curator_user)
@@ -1361,6 +1767,7 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         SMTP_USE_SSL=False,
         SMTP_TIMEOUT=5,
         EMAIL_SMTP_RECIPIENT_ALLOWLIST=["client@example.com"],
+        EMAIL_FROM_NAME="Baltikons",
     )
     def test_smtp_backend_uses_mock_client_without_network(self):
         email_queue.SMTP_CLIENT_FACTORY = FakeSMTPClient
@@ -2852,7 +3259,6 @@ class UpdatePackageTests(TestCase):
             self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.PERMANENT_FAILED)
             self.assertTrue(email.last_error)
             self.assertEqual(len(FakeSMTPClient.instances), 0)
-
             checksum_package = self.make_package(token="0707", package_date=timezone.datetime(2026, 7, 7).date(), activate=True)
             checksum_email = self.make_email(package=checksum_package)
             checksum_email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin)

@@ -155,6 +155,7 @@ class CuratorAccountForm(forms.ModelForm):
 
 
 class EmailPreparationForm(forms.Form):
+    prepare_token = forms.CharField(widget=forms.HiddenInput, required=False)
     distributions = forms.CharField(widget=forms.HiddenInput)
     selected_emails = forms.MultipleChoiceField(label="Адреса", required=True, widget=forms.CheckboxSelectMultiple)
     template = forms.ModelChoiceField(label="Шаблон", queryset=EmailTemplate.objects.none())
@@ -187,6 +188,20 @@ class EmailPreparationForm(forms.Form):
             else digest.title
         )
         self.fields["package"].queryset = UpdatePackage.objects.filter(status=UpdatePackage.PackageStatus.ACTIVE, email_usable=True).order_by("-valid_from", "-id")
+        def template_label(template):
+            version = template.versions.order_by("-version_number").first()
+            version_label = f"v{version.version_number}" if version else "без версии"
+            return f"{template.name} - {template.get_kind_display()} - {version_label}"
+
+        def digest_label(digest):
+            version = digest.versions.order_by("-version_number").first()
+            version_label = f"v{version.version_number}" if version else "без версии"
+            period = f" - {digest.update_period}" if digest.update_period else ""
+            return f"{digest.title}{period} - {version_label}"
+
+        self.fields["template"].label_from_instance = template_label
+        self.fields["digest"].label_from_instance = digest_label
+        self.fields["package"].label_from_instance = lambda package: f"{package.title} - {package.valid_from:%d.%m.%Y} - {package.zip_size} байт"
 
     def clean_distributions(self):
         value = self.cleaned_data["distributions"]
@@ -217,6 +232,15 @@ class EmailPreparationForm(forms.Form):
                 validate_template_variables(version.subject, version.html_body, version.text_body)
             except forms.ValidationError as exc:
                 self.add_error("template", exc)
+        package = cleaned.get("package")
+        if package and template:
+            if template.kind != EmailTemplate.TemplateKind.MANUAL_UPDATE:
+                self.add_error("package", "ZIP-комплект можно выбрать только для файлового шаблона ручного обновления.")
+            sendability = package.sendability()
+            if package.status != UpdatePackage.PackageStatus.ACTIVE or not package.email_usable or sendability == "blocked":
+                self.add_error("package", "Этот комплект сейчас нельзя использовать во вложении.")
+            elif sendability == "admin_confirmation_required" and not (package.admin_override_reason or cleaned.get("manual_update_reason")):
+                self.add_error("manual_update_reason", "Комплект близок к предельному возрасту. Укажите причину осознанного выбора.")
         return cleaned
 
 

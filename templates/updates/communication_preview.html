@@ -3,6 +3,13 @@
 {% block title %}Предпросмотр писем{% endblock %}
 
 {% block content %}
+{% if not can_queue_emails %}
+<style>
+    button[formaction="{% url 'communication_queue_batch' batch.pk %}"] {
+        display: none;
+    }
+</style>
+{% endif %}
 <div class="section-title">
     <div>
         <h1>Предпросмотр писем</h1>
@@ -18,7 +25,18 @@
     <div class="section-head">
         <div>
             <strong>Итоговое количество писем:</strong> {{ total_emails }}
-            <p class="muted">Текущий backend: {{ mail_backend_mode }}. File-backend сохраняет тестовое MIME-письмо локально и не доставляет его клиенту.</p>
+            <p class="muted">
+                Текущий backend: {{ mail_backend_mode }}.
+                {% if mail_backend_mode == "file" %}
+                    File-backend сохраняет тестовое MIME-письмо локально и не доставляет его клиенту.
+                {% elif mail_backend_mode == "locmem" %}
+                    Locmem-backend обрабатывает письмо только в памяти тестового процесса.
+                {% elif mail_backend_mode == "smtp" %}
+                    SMTP-backend используется только отдельной очередью отправки; на этапе предпросмотра и подтверждения письмо не отправляется.
+                {% else %}
+                    На этапе предпросмотра и подтверждения письмо не отправляется.
+                {% endif %}
+            </p>
         </div>
         {% if mail_emergency_stop %}
             <span class="badge badge-red">Аварийная остановка включена</span>
@@ -41,7 +59,7 @@
                         <p class="muted">{{ email.recipient_email }} · {{ email.user_status_label }}</p>
                     </div>
                     <div class="button-row">
-                        {% if email.status == "confirmed" %}
+                        {% if can_queue_emails and email.status == "confirmed" %}
                             <label class="check-row compact"><input type="checkbox" name="email_ids" value="{{ email.pk }}" checked> В очередь</label>
                         {% endif %}
                         {% if email.status != "confirmed" and email.status != "queued" and email.status != "sending" and email.status != "submitted" %}
