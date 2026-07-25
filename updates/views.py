@@ -882,6 +882,12 @@ def require_update_digest_manager(user) -> bool:
     raise PermissionDenied("Нет доступа к управлению обзорами обновлений.")
 
 
+def update_digest_status_label(status: str) -> str:
+    if status == UpdateDigest.DigestStatus.ACTIVE:
+        return "Готов к использованию"
+    return dict(UpdateDigest.DigestStatus.choices).get(status, status)
+
+
 def digest_content_matches_version(digest: UpdateDigest, version: UpdateDigestVersion | None) -> bool:
     if version is None:
         return False
@@ -1100,8 +1106,10 @@ def update_digest_list(request):
                 "latest": latest,
                 "available": digest.status == UpdateDigest.DigestStatus.ACTIVE and latest is not None,
                 "version_count": digest.version_count,
+                "status_label": update_digest_status_label(digest.status),
             }
         )
+    status_choices = [(value, update_digest_status_label(value)) for value, _label in UpdateDigest.DigestStatus.choices]
     return render(
         request,
         "updates/update_digest_list.html",
@@ -1109,7 +1117,7 @@ def update_digest_list(request):
             "rows": rows,
             "query": query,
             "status": status,
-            "status_choices": UpdateDigest.DigestStatus.choices,
+            "status_choices": status_choices,
         },
     )
 
@@ -1128,7 +1136,7 @@ def update_digest_create(request):
             title="Сохранен черновик обзора обновлений",
             metadata={"digest_id": digest.pk, "operation": "draft_created"},
         )
-        messages.success(request, "Черновик обзора сохранен. Чтобы он стал доступен для писем, опубликуйте версию и переведите обзор в активное состояние.")
+        messages.success(request, "Черновик обзора сохранен. Чтобы он стал доступен для писем, отметьте его как готовый к использованию и опубликуйте версию.")
         return redirect("update_digest_detail", pk=digest.pk)
     return render(
         request,
@@ -1139,6 +1147,7 @@ def update_digest_create(request):
             "preview": None,
             "changes": [],
             "latest_version": None,
+            "status_label": "",
         },
     )
 
@@ -1197,6 +1206,7 @@ def update_digest_detail(request, pk):
             "changes": changes,
             "latest_version": latest_version,
             "versions": digest.versions.order_by("-version_number"),
+            "status_label": update_digest_status_label(digest.status),
         },
     )
 

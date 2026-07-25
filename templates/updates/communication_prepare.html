@@ -6,7 +6,7 @@
 <div class="section-title">
     <div>
         <h1>Подготовка письма</h1>
-        <p>Выберите адреса, шаблон, канал и обзор. Письма будут только подготовлены и показаны в предпросмотре.</p>
+        <p>Выберите адреса, шаблон, канал и готовый опубликованный обзор. Письма будут только подготовлены и показаны в предпросмотре.</p>
     </div>
 </div>
 
@@ -75,6 +75,7 @@
             <label>{{ form.channel.label }} {{ form.channel }}</label>
             {{ form.channel.errors }}
             <label>{{ form.digest.label }} {{ form.digest }}</label>
+            <p class="muted">Доступны только обзоры со статусом «Готов к использованию» и опубликованной версией.</p>
             {{ form.digest.errors }}
             <label>{{ form.package.label }} {{ form.package }}</label>
             {{ form.package.errors }}

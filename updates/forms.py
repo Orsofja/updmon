@@ -322,6 +322,11 @@ class UpdateDigestDraftForm(forms.ModelForm):
         self.fields["html_body"].label = "Содержание обзора"
         self.fields["text_body"].label = "Текстовая версия"
         self.fields["status"].label = "Состояние"
+        self.fields["status"].choices = [
+            (UpdateDigest.DigestStatus.DRAFT, "Черновик"),
+            (UpdateDigest.DigestStatus.ACTIVE, "Готов к использованию"),
+            (UpdateDigest.DigestStatus.ARCHIVED, "Архив"),
+        ]
         self.fields["text_body"].required = False
         self.fields["update_period"].required = False
         self.fields["html_body"].help_text = "Форматированный обзор очищается перед сохранением."

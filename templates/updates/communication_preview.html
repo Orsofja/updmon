@@ -56,7 +56,7 @@
                 <div class="section-head">
                     <div>
                         <h2>{{ email.distribution.client_title|default:"Без названия" }} · {{ email.distribution.distr_no }}</h2>
-                        <p class="muted">{{ email.recipient_email }} · {{ email.user_status_label }}</p>
+                        <p class="muted">{{ email.recipient_email }} · {{ email.user_status_label }} · письмо подготовлено и ещё не отправлено</p>
                     </div>
                     <div class="button-row">
                         {% if can_queue_emails and email.status == "confirmed" %}
@@ -81,7 +81,7 @@
                             <dt>From</dt><dd>{{ email.from_name_snapshot }} &lt;{{ email.from_email_snapshot }}&gt;</dd>
                             <dt>Reply-To</dt><dd>{{ email.reply_to_email_snapshot }}</dd>
                             <dt>Шаблон</dt><dd>{{ email.template_version.template.name|default:"-" }} v{{ email.template_version.version_number|default:"-" }}</dd>
-                            <dt>Обзор</dt><dd>{% if email.digest_version %}{{ email.digest_version.title }} v{{ email.digest_version.version_number }}{% else %}Без обзора{% endif %}</dd>
+                            <dt>Обзор</dt><dd>{% if email.digest_version %}{{ email.digest_version.title }}{% if email.digest_version.update_period %} · {{ email.digest_version.update_period }}{% endif %} · v{{ email.digest_version.version_number }}{% else %}Без обзора{% endif %}</dd>
                             <dt>Вложение</dt><dd>{% if email.package %}{{ email.package.zip_filename }} · {{ email.package.zip_size|filesizeformat }}{% else %}Не выбрано{% endif %}</dd>
                         </dl>
                     </div>

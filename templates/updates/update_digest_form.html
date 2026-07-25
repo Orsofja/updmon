@@ -7,7 +7,7 @@
 <div class="section-title">
     <div>
         <h1>{% if digest %}{{ digest.title }}{% else %}Новый обзор обновлений{% endif %}</h1>
-        <p>Сохранение меняет только рабочий черновик. В письмах используется только опубликованная версия активного обзора.</p>
+        <p>Сохранение меняет только рабочий черновик. В письмах используется только опубликованная версия обзора со статусом «Готов к использованию».</p>
     </div>
     <a class="button secondary" href="{% url 'update_digest_list' %}">К списку</a>
 </div>
@@ -27,7 +27,7 @@
         <label>{{ form.auto_text }} {{ form.auto_text.label }}</label>
 
         <h2>Содержание обзора</h2>
-        <p class="muted">Поддерживаются вводный абзац, тематические заголовки, списки, ссылки и заключительный абзац.</p>
+        <p class="muted">Поддерживаются вводный абзац, тематические заголовки, списки, ссылки и заключительный абзац. Чтобы обзор стал доступен при подготовке письма, отметьте его как готовый к использованию и опубликуйте версию.</p>
         {{ form.html_body.errors }}
         <div class="editor-toolbar" role="toolbar" aria-label="Форматирование обзора">
             <button type="button" data-editor-command="formatBlock" data-editor-value="p" title="Обычный текст" aria-label="Обычный текст">Обычный текст</button>
@@ -80,7 +80,7 @@
                 <dl class="definition-list">
                     <dt>Заголовок</dt><dd>{{ digest.title }}</dd>
                     <dt>Период</dt><dd>{{ digest.update_period|default:"-" }}</dd>
-                    <dt>Состояние</dt><dd>{{ digest.get_status_display }}</dd>
+                    <dt>Состояние</dt><dd>{{ status_label }}</dd>
                     <dt>Текущая версия</dt><dd>{% if latest_version %}v{{ latest_version.version_number }}{% else %}нет опубликованных версий{% endif %}</dd>
                     <dt>Будущая версия</dt><dd>v{{ preview.future_version }}</dd>
                 </dl>
@@ -88,7 +88,7 @@
             <div>
                 <h3>Предупреждения</h3>
                 {% if digest.status != "active" %}
-                    <p class="muted">Обзор не будет доступен при подготовке письма, пока не переведён в состояние «Активен».</p>
+                    <p class="muted">Обзор не будет доступен при подготовке письма, пока не переведён в состояние «Готов к использованию».</p>
                 {% endif %}
                 {% if not latest_version %}
                     <p class="muted">После первой публикации появится версия v1.</p>

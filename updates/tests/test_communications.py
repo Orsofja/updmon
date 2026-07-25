@@ -1594,6 +1594,8 @@ class UpdateDigestManagementUITests(TestCase):
         self.assertContains(response, "Обзоры обновлений")
         self.assertContains(response, "July overview")
         self.assertContains(response, "Коммуникации")
+        self.assertContains(response, "Готов к использованию")
+        self.assertNotIn(">Активен<", response.content.decode("utf-8"))
 
     def test_curator_without_permission_cannot_access_digest_management_urls(self):
         version = self.digest.create_version(created_by=self.manager)
@@ -1735,13 +1737,25 @@ class UpdateDigestManagementUITests(TestCase):
 
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, "July overview")
+        self.assertContains(page, "Июль 2026")
         self.assertContains(page, f"v{active_version.version_number}")
+        self.assertContains(page, "Готов к использованию")
         self.assertNotContains(page, "Draft digest")
         self.assertNotContains(page, "Unpublished active")
         self.assertNotContains(page, "Archived digest")
         self.assertEqual(response.status_code, 302)
         email = OutgoingEmail.objects.get()
         self.assertEqual(email.digest_version_id, active_version.pk)
+        self.assertIn("Вводный абзац", email.html_body_snapshot)
+        self.assertIn("Практика", email.html_body_snapshot)
+        self.assertIn("Вводный абзац", email.text_body_snapshot)
+        self.assertIn("Практика", email.text_body_snapshot)
+
+        preview = self.client.get(reverse("communication_preview_batch", args=[email.preparation_batch_id]))
+        self.assertContains(preview, "July overview")
+        self.assertContains(preview, "Июль 2026")
+        self.assertContains(preview, f"v{active_version.version_number}")
+        self.assertContains(preview, "письмо подготовлено и ещё не отправлено")
 
     def test_new_digest_version_does_not_replace_already_prepared_email(self):
         old_version = self.digest.create_version(created_by=self.manager)
@@ -1778,6 +1792,12 @@ class UpdateDigestManagementUITests(TestCase):
         new_email = OutgoingEmail.objects.exclude(pk=old_email.pk).get()
         self.assertEqual(old_email.digest_version_id, old_version.pk)
         self.assertEqual(new_email.digest_version_id, new_version.pk)
+        self.assertIn("Вводный абзац", old_email.html_body_snapshot)
+        self.assertIn("Вводный абзац", old_email.text_body_snapshot)
+        self.assertNotIn("New digest version", old_email.html_body_snapshot)
+        self.assertNotIn("New digest version", old_email.text_body_snapshot)
+        self.assertIn("New digest version", new_email.html_body_snapshot)
+        self.assertIn("New digest version", new_email.text_body_snapshot)
 
     def test_preview_and_version_history_do_not_create_email_or_log_content(self):
         version = self.digest.create_version(created_by=self.manager)
@@ -1791,6 +1811,12 @@ class UpdateDigestManagementUITests(TestCase):
         self.assertContains(detail, "sandbox")
         self.assertEqual(OutgoingEmail.objects.count(), 0)
         self.assertFalse(UserActionLog.objects.filter(description__contains="Вводный абзац").exists())
+        log_payload = "\n".join(
+            f"{log.title}\n{log.description}\n{log.metadata}"
+            for log in UserActionLog.objects.all()
+        )
+        self.assertNotIn("Вводный абзац", log_payload)
+        self.assertNotIn("Практика", log_payload)
 
     def test_use_version_as_draft_and_csrf_post_requirements(self):
         version = self.digest.create_version(created_by=self.manager)
