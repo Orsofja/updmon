@@ -851,6 +851,7 @@ class EmailDeliveryEvent(TimeStampedModel):
         BLOCKED = "blocked", "Заблокировано провайдером"
         SPAM = "spam", "Жалоба на письмо"
         ERROR = "error", "Ошибка доставки"
+        UNSUBSCRIBED = "unsubscribed", "Отписка"
 
     class MatchStatus(models.TextChoices):
         MATCHED = "matched", "Сопоставлено"

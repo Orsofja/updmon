@@ -24,13 +24,13 @@ SUPPORTED_BREVO_EVENTS = {
     "blocked",
     "spam",
     "error",
+    "unsubscribed",
 }
 IGNORED_BREVO_EVENTS = {
     "opened",
     "unique_opened",
     "click",
     "clicked",
-    "unsubscribed",
 }
 SUPPRESSION_EVENTS = {"hard_bounce", "invalid_email", "spam"}
 
@@ -44,6 +44,7 @@ EVENT_TO_DELIVERY_STATUS = {
     "blocked": OutgoingEmail.DeliveryStatus.BLOCKED,
     "spam": OutgoingEmail.DeliveryStatus.COMPLAINED,
     "error": OutgoingEmail.DeliveryStatus.DELAYED,
+    "unsubscribed": OutgoingEmail.DeliveryStatus.PENDING,
 }
 
 TERMINAL_STATUSES = {
@@ -169,6 +170,8 @@ def process_delivery_event(event: NormalizedDeliveryEvent) -> tuple[EmailDeliver
             email = OutgoingEmail.objects.select_for_update().filter(correlation_token=event.correlation_token).first()
         match_status = EmailDeliveryEvent.MatchStatus.MATCHED if email else EmailDeliveryEvent.MatchStatus.UNMATCHED
         requires_review = False
+        if email and event_type == "unsubscribed":
+            requires_review = True
         if email and email.delivery_status == OutgoingEmail.DeliveryStatus.DELIVERED and delivery_status in FAILURE_STATUSES:
             requires_review = True
 
@@ -191,7 +194,11 @@ def process_delivery_event(event: NormalizedDeliveryEvent) -> tuple[EmailDeliver
             return EmailDeliveryEvent.objects.get(event_fingerprint=fingerprint), False
 
         if email:
-            if requires_review:
+            if event_type == "unsubscribed":
+                email.delivery_requires_review = True
+                email.delivery_updated_at = event.occurred_at or timezone.now()
+                email.delivery_last_reason = event.reason
+            elif requires_review:
                 email.delivery_requires_review = True
             elif should_apply_delivery_status(email, delivery_status, event.occurred_at):
                 email.delivery_status = delivery_status

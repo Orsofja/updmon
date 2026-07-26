@@ -2629,7 +2629,7 @@ class DeliveryEventTests(TestCase):
         self.assertGreaterEqual(len(first.correlation_token), 32)
         self.assertNotIn(first.recipient_email.split("@")[0], first.correlation_token)
         self.assertNotIn(first.distribution.distr_no, first.correlation_token)
-        self.assertNotIn(str(first.distribution_id), first.correlation_token)
+        self.assertNotIn(first.distribution.client_title, first.correlation_token)
 
         third = self.make_confirmed()
         with self.assertRaises(IntegrityError):
@@ -2757,6 +2757,35 @@ class DeliveryEventTests(TestCase):
         process_delivery_event(self.event(blocked, "blocked", provider_event_id="blocked-no-suppression"))
         self.assertFalse(EmailSuppression.objects.filter(recipient_email=blocked.recipient_email, is_active=True).exists())
 
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_unsubscribed_is_review_event_without_suppression_or_queue_block(self):
+        email = self.make_submitted_email()
+        event, created = process_delivery_event(self.event(email, "unsubscribed", provider_event_id="unsubscribed-review"))
+        email.refresh_from_db()
+
+        self.assertTrue(created)
+        self.assertEqual(event.event_type, "unsubscribed")
+        self.assertTrue(event.requires_review)
+        self.assertTrue(email.delivery_requires_review)
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.PENDING)
+        self.assertFalse(EmailSuppression.objects.filter(recipient_email=email.recipient_email, is_active=True).exists())
+
+        future_email = self.make_confirmed()
+        queued = queue_confirmed_emails([future_email.pk], actor=self.curator_user)
+        self.assertEqual(queued, 1)
+
+    def test_unsubscribed_after_delivered_does_not_downgrade_delivery(self):
+        email = self.make_submitted_email()
+        process_delivery_event(self.event(email, "delivered", provider_event_id="delivered-before-unsubscribe"))
+
+        event, created = process_delivery_event(self.event(email, "unsubscribed", provider_event_id="unsubscribed-after-delivered"))
+        email.refresh_from_db()
+
+        self.assertTrue(created)
+        self.assertTrue(event.requires_review)
+        self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.DELIVERED)
+        self.assertTrue(email.delivery_requires_review)
+
     def test_suppression_normalizes_email_case(self):
         suppression = EmailSuppression.objects.create(recipient_email="CLIENT@Example.COM", reason=EmailSuppression.Reason.HARD_BOUNCE)
         suppression.refresh_from_db()
@@ -2816,7 +2845,7 @@ class DeliveryEventTests(TestCase):
 
     def test_marketing_events_are_ignored(self):
         email = self.make_submitted_email()
-        for event_type in ["opened", "unique_opened", "click", "unsubscribed"]:
+        for event_type in ["opened", "unique_opened", "click"]:
             event, created = process_brevo_delivery_event({"event": event_type, "correlation_token": email.correlation_token})
             self.assertIsNone(event)
             self.assertFalse(created)
@@ -3023,15 +3052,21 @@ class BrevoWebhookEndpointTests(TestCase):
             "blocked": OutgoingEmail.DeliveryStatus.BLOCKED,
             "spam": OutgoingEmail.DeliveryStatus.COMPLAINED,
             "error": OutgoingEmail.DeliveryStatus.DELAYED,
+            "unsubscribed": OutgoingEmail.DeliveryStatus.PENDING,
         }
         with self.enabled_settings():
             for event_type, status in expected.items():
                 email = self.make_submitted_email()
+                if event_type == "unsubscribed":
+                    EmailSuppression.objects.filter(recipient_email=email.recipient_email).delete()
                 response = self.post_json(self.payload(email, event_type, event_id=f"{event_type}-{email.pk}"))
                 email.refresh_from_db()
 
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(email.delivery_status, status)
+                if event_type == "unsubscribed":
+                    self.assertTrue(email.delivery_requires_review)
+                    self.assertFalse(EmailSuppression.objects.filter(recipient_email=email.recipient_email, is_active=True).exists())
 
     def test_duplicate_event_returns_200_without_duplicate_history(self):
         email = self.make_submitted_email()
@@ -3128,7 +3163,7 @@ class BrevoWebhookEndpointTests(TestCase):
     def test_marketing_and_unknown_events_return_200_without_history(self):
         email = self.make_submitted_email()
         with self.enabled_settings():
-            for event_type in ["opened", "unique_opened", "click", "unsubscribed", "profile_updated"]:
+            for event_type in ["opened", "unique_opened", "click", "profile_updated"]:
                 response = self.post_json(self.payload(email, event_type, event_id=f"ignored-{event_type}"))
                 self.assertEqual(response.status_code, 200)
 
@@ -3177,6 +3212,7 @@ class BrevoWebhookEndpointTests(TestCase):
         delivered_email = self.make_submitted_email()
         sequence_email = self.make_submitted_email()
         hard_bounce_email = self.make_submitted_email()
+        unsubscribed_email = self.make_submitted_email()
         unknown_payload = self.payload(delivered_email, "delivered", event_id="unknown-local")
         unknown_payload["X-Mailin-custom"] = json.dumps({"correlation_token": "unknown-local-token"})
 
@@ -3186,6 +3222,8 @@ class BrevoWebhookEndpointTests(TestCase):
             deferred = self.post_json(self.payload(sequence_email, "deferred", event_id="local-deferred"))
             delivered_after_deferred = self.post_json(self.payload(sequence_email, "delivered", event_id="local-delivered-after-deferred"))
             hard_bounce = self.post_json(self.payload(hard_bounce_email, "hard_bounce", event_id="local-hard-bounce"))
+            EmailSuppression.objects.filter(recipient_email=unsubscribed_email.recipient_email).delete()
+            unsubscribed = self.post_json(self.payload(unsubscribed_email, "unsubscribed", event_id="local-unsubscribed"))
             unknown = self.post_json(unknown_payload)
             marketing = self.post_json(self.payload(delivered_email, "opened", event_id="local-opened"))
             wrong_auth = self.client.post(
@@ -3202,11 +3240,14 @@ class BrevoWebhookEndpointTests(TestCase):
                 internal_error = self.post_json(self.payload(delivered_email, "delivered", event_id="local-internal-error"))
 
         sequence_email.refresh_from_db()
+        unsubscribed_email.refresh_from_db()
         self.assertEqual(
-            [delivered.status_code, repeated.status_code, deferred.status_code, delivered_after_deferred.status_code, hard_bounce.status_code, unknown.status_code, marketing.status_code, wrong_auth.status_code, too_large.status_code, internal_error.status_code],
-            [200, 200, 200, 200, 200, 200, 200, 401, 413, 500],
+            [delivered.status_code, repeated.status_code, deferred.status_code, delivered_after_deferred.status_code, hard_bounce.status_code, unsubscribed.status_code, unknown.status_code, marketing.status_code, wrong_auth.status_code, too_large.status_code, internal_error.status_code],
+            [200, 200, 200, 200, 200, 200, 200, 200, 401, 413, 500],
         )
         self.assertEqual(sequence_email.delivery_status, OutgoingEmail.DeliveryStatus.DELIVERED)
+        self.assertTrue(unsubscribed_email.delivery_requires_review)
+        self.assertFalse(EmailSuppression.objects.filter(recipient_email=unsubscribed_email.recipient_email, is_active=True).exists())
         self.assertEqual(EmailDeliveryEvent.objects.filter(match_status=EmailDeliveryEvent.MatchStatus.UNMATCHED).count(), 1)
 
 
