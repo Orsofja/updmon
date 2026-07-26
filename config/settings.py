@@ -1,7 +1,13 @@
 from pathlib import Path
 import os
+import re
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def parse_email_allowlist(value):
+    return [item.strip().lower() for item in re.split(r"[;,]", value or "") if item.strip()]
+
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-secret-key")
 DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
@@ -12,11 +18,7 @@ EMAIL_FROM_ADDRESS = os.environ.get("EMAIL_FROM_ADDRESS", "baltikon@baltikon.lv"
 EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO", "baltikon@baltikon.lv")
 EMAIL_SENDING_ENABLED = os.environ.get("EMAIL_SENDING_ENABLED", "false").lower() == "true"
 EMAIL_BACKEND_MODE = os.environ.get("EMAIL_BACKEND_MODE", "file").strip().lower()
-EMAIL_SMTP_RECIPIENT_ALLOWLIST = [
-    item.strip().lower()
-    for item in os.environ.get("EMAIL_SMTP_RECIPIENT_ALLOWLIST", "").split(",")
-    if item.strip()
-]
+EMAIL_SMTP_RECIPIENT_ALLOWLIST = parse_email_allowlist(os.environ.get("EMAIL_SMTP_RECIPIENT_ALLOWLIST", ""))
 SMTP_HOST = os.environ.get("SMTP_HOST", "")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "587") or "587")
 SMTP_USERNAME = os.environ.get("SMTP_USERNAME", "")

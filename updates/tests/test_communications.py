@@ -22,6 +22,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from config.settings import parse_email_allowlist
 from updates.email_preparation import create_email_draft, parse_email_addresses, receive_path_for_distribution, render_template_text, sanitize_html
 from updates.email_delivery import (
     NormalizedDeliveryEvent,
@@ -62,6 +63,13 @@ from updates.views import scoped_current_distributions
 
 TEST_SMTP_USERNAME = "smtp-user@example.test"
 TEST_SMTP_PASSWORD_MARKER = "smtp-test-credential-marker"
+
+
+class EmailAllowlistSettingsTests(TestCase):
+    def test_parse_email_allowlist_accepts_comma_and_semicolon(self):
+        parsed = parse_email_allowlist(" First@Example.TEST; second@example.test, third@example.test ; ")
+
+        self.assertEqual(parsed, ["first@example.test", "second@example.test", "third@example.test"])
 
 
 class FakeSMTPClient:
