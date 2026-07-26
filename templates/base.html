@@ -227,6 +227,13 @@
         .kind-badge { background: var(--surface-soft); color: var(--text); border: 1px solid var(--border); }
         .actions, .quick-actions { display: flex; gap: var(--space-3); flex-wrap: wrap; align-items: center; }
         .actions.align-end { align-items: flex-end; }
+        .page-actions { margin-bottom: var(--space-4); }
+        .action-row, .form-actions {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: var(--space-3);
+        }
         button, .button {
             min-height: 36px;
             border: 1px solid var(--primary);
@@ -283,6 +290,37 @@
         .view-tab.is-active { border-color: var(--primary); background: var(--primary); color: #fff; font-weight: 700; }
         .view-tab.is-active span { color: #DCE8FF; }
         .result-toolbar { display: flex; justify-content: space-between; align-items: end; gap: var(--space-4); margin-bottom: var(--space-3); }
+        .communication-selection-form { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+        .bulk-select { position: relative; display: inline-flex; }
+        .bulk-select-menu {
+            position: absolute;
+            right: 0;
+            top: calc(100% + 6px);
+            z-index: 20;
+            min-width: 250px;
+            padding: var(--space-2);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            background: #fff;
+            box-shadow: var(--shadow-md);
+        }
+        .bulk-select-menu button {
+            width: 100%;
+            min-height: 34px;
+            justify-content: flex-start;
+            border: 0;
+            background: transparent;
+            color: var(--text);
+            font-weight: 400;
+            text-align: left;
+        }
+        .bulk-select-menu button:hover, .bulk-select-menu button:focus { background: var(--surface-soft); color: var(--primary); }
+        .bulk-select-group-label {
+            margin: var(--space-2) var(--space-2) var(--space-1);
+            color: var(--muted);
+            font-size: var(--font-xs);
+            text-transform: uppercase;
+        }
         .found-count { color: var(--muted); font-size: var(--font-sm); margin-top: var(--space-2); }
         .reset-chip { color: var(--primary); }
         .mobile-label { display: none; }
@@ -307,6 +345,19 @@
         }
         input[type="checkbox"] { width: auto; min-height: 0; padding: 0; }
         input:focus, select:focus, textarea:focus { outline: 3px solid rgba(29,78,216,.16); border-color: var(--primary); }
+        .field-group { display: grid; gap: 6px; margin-bottom: var(--space-4); }
+        .field-group label { margin: 0; }
+        .field-help { margin: 3px 0 0; color: var(--muted); font-size: var(--font-sm); line-height: 1.35; }
+        .form-two-column {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: var(--space-5);
+            align-items: start;
+        }
+        .form-column { display: grid; align-content: start; gap: var(--space-3); }
+        .form-column h2 { margin-bottom: 0; }
+        .communication-prepare-form .sender-settings { margin-top: var(--space-5); }
+        .communication-prepare-form .form-actions { margin-top: var(--space-5); }
         .chips { display: flex; gap: var(--space-2); flex-wrap: wrap; margin: var(--space-3) 0; }
         .chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--border); background: #fff; border-radius: 999px; padding: 5px 10px; font-size: var(--font-sm); }
         .chip a { color: var(--muted); font-weight: 700; }
@@ -324,17 +375,38 @@
         .col-date { min-width: 116px; white-space: nowrap; }
         .col-short { min-width: 74px; white-space: nowrap; }
         .col-wide { min-width: 132px; max-width: 220px; }
+        .distribution-table th:nth-child(1), .distribution-table td:nth-child(1) { width: 126px; min-width: 126px; max-width: 126px; }
+        .distribution-table th:nth-child(2), .distribution-table td:nth-child(2) { width: 210px; min-width: 210px; max-width: 210px; }
         .distribution-table-shell th:nth-child(1), .distribution-table-shell td:nth-child(1) { position: sticky; left: 0; z-index: 4; }
-        .distribution-table-shell th:nth-child(2), .distribution-table-shell td:nth-child(2) { position: sticky; left: 112px; z-index: 4; }
-        .distribution-table-shell th:nth-child(3), .distribution-table-shell td:nth-child(3) { position: sticky; left: 302px; z-index: 4; }
-        .distribution-table-shell td:nth-child(1), .distribution-table-shell td:nth-child(2), .distribution-table-shell td:nth-child(3) { background: #fff; }
+        .distribution-table-shell th:nth-child(2), .distribution-table-shell td:nth-child(2) { position: sticky; left: 126px; z-index: 4; }
+        .distribution-table-shell td:nth-child(1), .distribution-table-shell td:nth-child(2) { background: #fff; }
         .distribution-table-shell tbody tr:nth-child(even) td:nth-child(1),
-        .distribution-table-shell tbody tr:nth-child(even) td:nth-child(2),
-        .distribution-table-shell tbody tr:nth-child(even) td:nth-child(3) { background: #FBFCFE; }
+        .distribution-table-shell tbody tr:nth-child(even) td:nth-child(2) { background: #FBFCFE; }
         .distribution-table-shell tbody tr:hover td:nth-child(1),
-        .distribution-table-shell tbody tr:hover td:nth-child(2),
-        .distribution-table-shell tbody tr:hover td:nth-child(3) { background: #EFF6FF; }
+        .distribution-table-shell tbody tr:hover td:nth-child(2) { background: #EFF6FF; }
         .table-link { color: #0F3D91; font-weight: 400; }
+        .client-action-line { display: flex; align-items: center; gap: 6px; max-width: 100%; width: 100%; }
+        .client-action-line .table-link { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+        .mail-icon-link {
+            flex: 0 0 auto;
+            margin-left: auto;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            border-radius: var(--radius-sm);
+            color: #64748B;
+            text-decoration: none;
+        }
+        .mail-icon-link svg { width: 17px; height: 17px; }
+        .mail-icon-link:hover, .mail-icon-link:focus {
+            color: var(--primary);
+            background: #EFF6FF;
+            text-decoration: none;
+            outline: none;
+        }
+        .mail-icon-link:focus-visible { outline: 3px solid rgba(29,78,216,.2); outline-offset: 2px; }
         .crm-link { color: #0F3D91; text-decoration: underline; text-underline-offset: 2px; }
         .crm-link:hover { color: var(--primary-dark); }
         .cell-note { display: block; color: var(--muted); font-size: var(--font-xs); margin-top: 3px; white-space: normal; }
@@ -356,8 +428,16 @@
         .email-copy-toggle { display: inline-flex; align-items: center; gap: 6px; margin: 0; white-space: nowrap; color: var(--text); }
         .email-copy-toggle input { width: 15px; height: 15px; }
         .email-select-cell { min-width: 150px; }
+        .table-check-all { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 700; }
+        .table-check-all input { width: 15px; height: 15px; }
+        .email-header-tools { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+        .email-header-tools .table-check-all { min-width: 0; }
+        .email-header-tools .table-check-all span { min-width: 0; }
+        .email-header-tools .bulk-select { margin-left: auto; }
+        .email-header-tools .bulk-select .button.compact { min-height: 28px; padding: 3px 7px; }
         .email-select { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; align-items: start; }
         .email-select input { margin-top: 2px; width: 15px; height: 15px; }
+        .email-select-disabled { color: var(--muted); }
         .email-text { display: block; min-width: 0; user-select: text; overflow-wrap: anywhere; word-break: break-word; }
         .email-copy-status.is-ok { color: var(--green); }
         .email-copy-status.is-error { color: var(--red); }
@@ -373,6 +453,10 @@
         .email-mobile-card { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); padding: var(--space-3); display: grid; gap: var(--space-3); }
         .email-mobile-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
         .email-mobile-head .badge { flex: 0 0 auto; max-width: 45%; white-space: normal; text-align: right; }
+        .communication-log-head { align-items: flex-start; margin-bottom: var(--space-4); }
+        .communication-log-head .page-subtitle { margin-bottom: 0; }
+        .communication-log-filters { margin: var(--space-4) 0; }
+        .communication-log-filters + .email-table-scroll { margin-top: var(--space-2); }
         .editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--space-4); align-items: start; }
         .editor-toolbar { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2); border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--surface-soft); }
         .editor-toolbar button { min-height: 34px; padding: 4px 9px; font-weight: 400; background: #fff; color: var(--text); border: 1px solid var(--border); }
@@ -438,6 +522,11 @@
         .analytics-section { display: flex; flex-direction: column; gap: var(--space-4); }
         .analytics-section h2 { margin: 0; }
         .section-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4); flex-wrap: wrap; }
+        .analytics-portfolio-filter { display: flex; align-items: flex-end; gap: var(--space-3); flex-wrap: nowrap; }
+        .analytics-portfolio-filter label { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
+        .analytics-portfolio-filter .label-text { margin: 0; white-space: nowrap; }
+        .analytics-portfolio-filter select { min-width: 180px; }
+        .analytics-portfolio-filter button { flex: 0 0 auto; }
         .analytics-summary-grid { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: stretch; }
         .analytics-portfolio-panel { flex: 0 1 640px; max-width: 640px; min-width: 520px; }
         .analytics-metrics-panel { flex: 1 1 360px; min-width: 320px; }
@@ -594,6 +683,8 @@
             .topbar-user span { max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .section-title { align-items: stretch; flex-direction: column; }
             .section-title .button { width: 100%; }
+            .communication-log-head { margin-bottom: var(--space-3); }
+            .communication-log-filters { margin: var(--space-3) 0; }
             .status-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
             .status-summary-pill { min-height: 60px; padding: 8px 10px; }
             .status-summary-pill strong { font-size: 20px; }
@@ -609,6 +700,13 @@
             .donut-wrap { grid-template-columns: 1fr; justify-items: start; }
             .result-toolbar { flex-direction: column; align-items: stretch; }
             .result-toolbar .button { width: 100%; }
+            .communication-selection-form { align-items: stretch; flex-direction: column; }
+            .communication-selection-form .button, .communication-selection-form button { width: 100%; }
+            .bulk-select { width: 100%; }
+            .bulk-select-menu { left: 0; right: 0; min-width: 0; }
+            .form-two-column { grid-template-columns: 1fr; gap: var(--space-4); }
+            .communication-prepare-form .sender-settings,
+            .communication-prepare-form .form-actions { margin-top: var(--space-4); }
             .desktop-label { display: none; }
             .mobile-label { display: inline; }
             .filter-title { width: 100%; min-width: 0; }
@@ -616,6 +714,9 @@
             .option-pill { min-height: 40px; }
             .actions { width: 100%; }
             .actions > button, .actions > .button { flex: 1 1 160px; min-height: 42px; }
+            .analytics-portfolio-filter { width: 100%; flex-wrap: wrap; align-items: stretch; }
+            .analytics-portfolio-filter label { flex: 1 1 100%; align-items: flex-start; flex-direction: column; gap: 6px; }
+            .analytics-portfolio-filter select, .analytics-portfolio-filter button { width: 100%; min-height: 42px; }
             .button.compact, button.compact { min-height: 40px; }
             .regularity-grid, .grid { grid-template-columns: 1fr; }
             .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -631,13 +732,11 @@
             .desktop-th { display: none; }
             .mobile-th { display: inline; }
             .stacked-th { display: inline-block; }
-            .distribution-table { min-width: 1180px; }
+            .distribution-table { min-width: 1060px; }
             .distribution-table-shell th:nth-child(1), .distribution-table-shell td:nth-child(1),
-            .distribution-table-shell th:nth-child(2), .distribution-table-shell td:nth-child(2),
-            .distribution-table-shell th:nth-child(3), .distribution-table-shell td:nth-child(3) { position: static; left: auto; z-index: auto; }
+            .distribution-table-shell th:nth-child(2), .distribution-table-shell td:nth-child(2) { position: static; left: auto; z-index: auto; }
             .distribution-table-shell td:nth-child(1),
-            .distribution-table-shell td:nth-child(2),
-            .distribution-table-shell td:nth-child(3) { background: inherit; }
+            .distribution-table-shell td:nth-child(2) { background: inherit; }
             .operational-table { min-width: 720px; }
             .dashboard-attention-table { min-width: 900px; }
             .dashboard-irregular-table { min-width: 900px; }
@@ -794,6 +893,97 @@
                 button.setAttribute("aria-expanded", expanded ? "false" : "true");
                 if (panel) panel.classList.toggle("is-open", !expanded);
             });
+        });
+        document.querySelectorAll("[data-bulk-select]").forEach((bulk) => {
+            const toggleButton = bulk.querySelector("[data-bulk-toggle]");
+            const menu = bulk.querySelector(".bulk-select-menu");
+            const closeMenu = () => {
+                if (!menu || !toggleButton) return;
+                menu.hidden = true;
+                toggleButton.setAttribute("aria-expanded", "false");
+            };
+            if (toggleButton && menu) {
+                toggleButton.addEventListener("click", () => {
+                    const nextOpen = menu.hidden;
+                    menu.hidden = !nextOpen;
+                    toggleButton.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+                });
+                document.addEventListener("click", (event) => {
+                    if (!bulk.contains(event.target)) closeMenu();
+                });
+                document.addEventListener("keydown", (event) => {
+                    if (event.key === "Escape") closeMenu();
+                });
+            }
+        });
+        document.querySelectorAll("[data-select-filtered-distributions]").forEach((selectAll) => {
+            const formId = selectAll.getAttribute("form");
+            const rowChecks = () => Array.from(document.querySelectorAll(`input[name="distribution_ids"][form="${formId}"]:not(:disabled)`));
+            const form = formId ? document.getElementById(formId) : null;
+            const modeField = form?.querySelector("[data-selection-mode-field]");
+            const statusField = form?.querySelector("[data-selection-status-field]");
+            let isSyncingRows = false;
+            const setBulkMode = (mode, status = "") => {
+                if (modeField) modeField.value = mode;
+                if (statusField) statusField.value = status;
+            };
+            const setRowsChecked = (checks, checked) => {
+                isSyncingRows = true;
+                checks.forEach((item) => {
+                    item.checked = checked;
+                    item.dispatchEvent(new Event("change", { bubbles: true }));
+                });
+                isSyncingRows = false;
+            };
+            const updatePageSelection = () => {
+                const checks = rowChecks();
+                const bulkMode = modeField?.value || "";
+                selectAll.checked = bulkMode === "filtered_all" || (checks.length > 0 && checks.every((item) => item.checked));
+                selectAll.indeterminate = bulkMode !== "filtered_all" && checks.some((item) => item.checked) && !selectAll.checked;
+            };
+            selectAll.addEventListener("change", () => {
+                setBulkMode(selectAll.checked ? "filtered_all" : "");
+                setRowsChecked(rowChecks(), selectAll.checked);
+                updatePageSelection();
+            });
+            rowChecks().forEach((item) => item.addEventListener("change", () => {
+                if (!isSyncingRows) setBulkMode("");
+                updatePageSelection();
+            }));
+            document.querySelectorAll("[data-select-page-distributions]").forEach((button) => {
+                button.addEventListener("click", () => {
+                    setBulkMode("");
+                    setRowsChecked(rowChecks(), true);
+                    updatePageSelection();
+                });
+            });
+            document.querySelectorAll("[data-select-filtered-menu]").forEach((button) => {
+                button.addEventListener("click", () => {
+                    setBulkMode("filtered_all");
+                    setRowsChecked(rowChecks(), true);
+                    updatePageSelection();
+                });
+            });
+            document.querySelectorAll("[data-select-page-status]").forEach((button) => {
+                button.addEventListener("click", () => {
+                    setBulkMode("");
+                    rowChecks()
+                        .filter((item) => item.dataset.emailStatus === button.dataset.selectPageStatus)
+                        .forEach((item) => {
+                            item.checked = true;
+                            item.dispatchEvent(new Event("change", { bubbles: true }));
+                        });
+                    updatePageSelection();
+                });
+            });
+            document.querySelectorAll("[data-clear-distribution-selection]").forEach((button) => {
+                button.addEventListener("click", () => {
+                    setBulkMode("");
+                    setRowsChecked(rowChecks(), false);
+                    updatePageSelection();
+                });
+            });
+            updatePageSelection();
         });
 
         const emailPattern = /[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g;

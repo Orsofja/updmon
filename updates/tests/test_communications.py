@@ -6,7 +6,7 @@ import smtplib
 import socket
 import zipfile
 from pathlib import Path
-from datetime import timedelta
+from datetime import time, timedelta
 from uuid import uuid4
 from unittest.mock import patch
 from email import policy
@@ -43,14 +43,17 @@ from updates.models import (
     EmailSuppression,
     EmailTemplate,
     EmailTemplateVersion,
+    ImportBatch,
     OutgoingEmail,
     OutgoingEmailAttachment,
     OutgoingEmailRecipient,
     UserActionLog,
     UpdateDigest,
     UpdateDigestVersion,
+    UpdateEvent,
     UpdatePackage,
     UpdatePackageFile,
+    XmlImport,
 )
 from updates.update_packages import PackageValidationError, activate_package, create_attachment_snapshot, create_update_package_from_uploads, is_within_mb_limit, mb_to_bytes, package_date_from_token, revoke_package, sha256_file
 from updates.webhooks import constant_time_equals, parse_basic_auth
@@ -400,6 +403,29 @@ class CommunicationPreparationTests(TestCase):
         )
         self.digest_version = self.digest.create_version(created_by=self.admin_user)
 
+    def add_update_event(self, distribution, days_ago: int):
+        event_date = timezone.localdate() - timedelta(days=days_ago)
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        xml_import = XmlImport.objects.create(
+            batch=batch,
+            distribution=distribution,
+            source_filename=f"{distribution.distr_no}.xml",
+            file_distr_no=distribution.distr_no,
+            xml_distr_no=distribution.distr_no,
+            match_status=XmlImport.MatchStatus.MATCHED,
+        )
+        return UpdateEvent.objects.create(
+            distr_no=distribution.distr_no,
+            xml_import=xml_import,
+            source_slot="u1",
+            event_date=event_date,
+            event_time=time(12, 0),
+            sysdate=event_date,
+            docs=100,
+            kind="I",
+            complect="mono",
+        )
+
     def test_parse_multiple_addresses_normalizes_and_deduplicates(self):
         parsed = parse_email_addresses("A@EXAMPLE.COM; b@example.com, a@example.com\nbad @ nope")
 
@@ -433,12 +459,140 @@ class CommunicationPreparationTests(TestCase):
         self.assertContains(response, "second@example.com")
         self.assertContains(response, "bad-value")
 
+    def test_distribution_list_has_accessible_personal_prepare_controls(self):
+        self.add_update_event(self.own, 90)
+        self.client.login(username="inna", password="password")
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'title="Подготовить письмо"')
+        self.assertContains(response, "Подготовить письмо для")
+
+    def test_distribution_list_bulk_controls_are_available_and_accessible(self):
+        self.client.login(username="inna", password="password")
+        response = self.client.get(reverse("distribution_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-select-filtered-distributions')
+        self.assertContains(response, 'Выбрать или снять все доступные e-mail во всей текущей выборке')
+        self.assertContains(response, 'data-select-page-distributions')
+        self.assertContains(response, 'data-select-filtered-menu')
+        self.assertContains(response, 'data-select-page-status="red"')
+        self.assertContains(response, 'name="distribution_ids"')
+        self.assertContains(response, 'name="selection_mode"')
+        self.assertContains(response, 'data-email-source=')
+        self.assertContains(response, "Client@Example.com")
+        self.assertContains(response, "Копировать e-mail")
+        self.assertNotContains(response, "<span>Письмо</span>", html=False)
+        self.assertNotContains(response, "Последний способ")
+        self.assertContains(response, "Отметить всю отобранную выборку")
+        self.assertContains(response, "По статусу")
+        self.assertContains(response, 'aria-label="Выбрать e-mail клиента Own Client для подготовки письма"')
+
     def test_curator_cannot_prepare_foreign_client_by_post(self):
         self.client.login(username="inna", password="password")
         response = self.client.post(reverse("communication_prepare"), {"distribution_ids": [self.other.pk]})
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(OutgoingEmail.objects.count(), 0)
+
+    def test_user_without_prepare_permission_cannot_bulk_select_recipients(self):
+        user = get_user_model().objects.create_user(username="plain", password="password")
+        self.client.login(username="plain", password="password")
+
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {"selection_mode": "filtered_all", "selection_query": ""},
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+        self.assertEqual(EmailSendAttempt.objects.count(), 0)
+
+    def test_bulk_select_filtered_selection_spans_pagination_and_skips_missing_email(self):
+        for index in range(30):
+            ClientDistribution.objects.create(
+                distr_no=f"7{index:04d}",
+                client_title=f"Bulk Client {index:02d}",
+                curator_code="16",
+                curator_name="Inna",
+                email=f"bulk{index}@example.com",
+            )
+        ClientDistribution.objects.create(
+            distr_no="79999",
+            client_title="Bulk Client No Email",
+            curator_code="16",
+            curator_name="Inna",
+            email="",
+        )
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {"selection_mode": "filtered_all", "selection_query": "q=Bulk+Client"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Для подготовки выбрано записей с корректным e-mail: 30")
+        self.assertContains(response, "Пропущено без пригодного e-mail: 1")
+        self.assertContains(response, "bulk29@example.com")
+        self.assertNotContains(response, "other@example.com")
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+        self.assertEqual(EmailSendAttempt.objects.count(), 0)
+
+    def test_bulk_select_status_category_uses_existing_filtered_rows(self):
+        orange = ClientDistribution.objects.create(
+            distr_no="31001",
+            client_title="Orange Client",
+            curator_code="16",
+            curator_name="Inna",
+            email="orange@example.com",
+        )
+        ClientDistribution.objects.create(
+            distr_no="31002",
+            client_title="Fresh Client",
+            curator_code="16",
+            curator_name="Inna",
+            email="fresh@example.com",
+        )
+        self.add_update_event(orange, 70)
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {"selection_mode": "status", "selection_status": "orange", "selection_query": "q=Client"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "orange@example.com")
+        self.assertNotContains(response, "fresh@example.com")
+        self.assertEqual(OutgoingEmail.objects.count(), 0)
+
+    def test_bulk_select_revalidates_curator_scope_on_server(self):
+        ClientDistribution.objects.create(
+            distr_no="32001",
+            client_title="Scoped Own",
+            curator_code="16",
+            curator_name="Inna",
+            email="scoped-own@example.com",
+        )
+        ClientDistribution.objects.create(
+            distr_no="32002",
+            client_title="Scoped Other",
+            curator_code="10",
+            curator_name="Tatjana",
+            email="scoped-other@example.com",
+        )
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(
+            reverse("communication_prepare"),
+            {"selection_mode": "filtered_all", "selection_query": "q=Scoped"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "scoped-own@example.com")
+        self.assertNotContains(response, "scoped-other@example.com")
 
     def test_prepare_creates_one_draft_per_selected_unique_address(self):
         self.client.login(username="inna", password="password")

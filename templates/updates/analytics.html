@@ -25,7 +25,7 @@
                 <p class="page-subtitle">Портфель: {{ analytics.scope.curator_label }}. Проценты считаются внутри выбранного портфеля.</p>
             </div>
             {% if analytics.scope.is_admin %}
-                <form method="get" class="actions">
+                <form method="get" class="analytics-portfolio-filter">
                     <label><span class="label-text">Портфель</span>
                         <select name="curator">
                             <option value="">Все кураторы</option>

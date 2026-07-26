@@ -16,7 +16,7 @@ from django.core.paginator import Paginator
 from django.core.exceptions import PermissionDenied, TooManyFilesSent, ValidationError
 from django.db import models, transaction
 from django.db.models import Count
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -53,6 +53,14 @@ from .update_packages import PackageValidationError, activate_package, active_em
 KNOWN_CURATOR_CODES = {"10", "16"}
 WARNING_ACK_ALLOWED_COLORS = {"red", "orange", "gray"}
 WARNING_ACK_LABEL = "Предупреждён"
+
+COMMUNICATION_STATUS_CHOICES = [
+    {"value": "red", "label": "SOS"},
+    {"value": "orange", "label": "Связаться"},
+    {"value": "yellow", "label": "Внимание"},
+    {"value": "gray", "label": "Нет данных"},
+    {"value": "blue", "label": WARNING_ACK_LABEL},
+]
 
 KIND_LABELS = {
     "I": "Интернет-пополнение",
@@ -660,6 +668,7 @@ def distribution_list(request):
                 {"key": "irregular", "label": "Нерегулярные", "count": view_counts["irregular"], "href": query_with_params(request, view="irregular"), "active": request.GET.get("view", "") == "irregular"},
                 {"key": "without_xml", "label": "Без XML", "count": view_counts["without_xml"], "href": query_with_params(request, view="without_xml"), "active": request.GET.get("view", "") == "without_xml"},
             ],
+            "communication_status_choices": COMMUNICATION_STATUS_CHOICES,
         },
     )
 
@@ -1250,6 +1259,9 @@ def update_digest_use_version_as_draft(request, pk, version_number):
 
 
 def communication_distribution_ids_from_request(request) -> list[int]:
+    bulk_ids = communication_bulk_distribution_ids_from_request(request)
+    if bulk_ids is not None:
+        return bulk_ids
     values = request.POST.getlist("distribution_ids") or request.GET.getlist("distribution")
     if not values and request.GET.get("distributions"):
         values = request.GET.get("distributions", "").split(",")
@@ -1262,6 +1274,35 @@ def communication_distribution_ids_from_request(request) -> list[int]:
         except (TypeError, ValueError):
             continue
     return ids
+
+
+def communication_bulk_distribution_ids_from_request(request) -> list[int] | None:
+    if request.method != "POST":
+        return None
+    mode = request.POST.get("selection_mode", "").strip()
+    if mode not in {"filtered_all", "status"}:
+        return None
+
+    params = QueryDict(request.POST.get("selection_query", ""), mutable=True)
+    params.pop("page", None)
+    params.pop("sort", None)
+    rows = build_distribution_rows(scoped_current_distributions(request.user), params=params)
+    if mode == "status":
+        status = request.POST.get("selection_status", "").strip()
+        allowed = {item["value"] for item in COMMUNICATION_STATUS_CHOICES}
+        if status not in allowed:
+            return []
+        rows = [row for row in rows if row["display_status"]["color"] == status]
+
+    selected = [row["distribution"].pk for row in rows if row["has_valid_email"]]
+    skipped = len(rows) - len(selected)
+    request._communication_bulk_selection = {
+        "mode": mode,
+        "selected": len(selected),
+        "skipped": skipped,
+        "total": len(rows),
+    }
+    return selected
 
 
 def can_prepare_emails(user) -> bool:
@@ -1294,6 +1335,14 @@ def ensure_user_can_access_batch(user, batch: EmailPreparationBatch) -> None:
 def communication_prepare(request):
     ensure_user_can_prepare_email(request.user)
     distribution_ids = communication_distribution_ids_from_request(request)
+    bulk_selection = getattr(request, "_communication_bulk_selection", None)
+    if not distribution_ids and bulk_selection:
+        messages.warning(
+            request,
+            f"Для подготовки выбрано записей с корректным e-mail: {bulk_selection['selected']}. "
+            f"Пропущено без пригодного e-mail: {bulk_selection['skipped']}.",
+        )
+        return redirect("distribution_list")
     distributions = list(accessible_distributions_for_user(request.user, distribution_ids))
     inaccessible_count = max(len(set(distribution_ids)) - len({item.pk for item in distributions}), 0)
     if not distribution_ids:
@@ -1308,6 +1357,12 @@ def communication_prepare(request):
         )
         messages.error(request, "Нет доступных клиентов для подготовки письма.")
         return redirect("distribution_list")
+    if bulk_selection:
+        messages.info(
+            request,
+            f"Для подготовки выбрано записей с корректным e-mail: {bulk_selection['selected']}. "
+            f"Пропущено без пригодного e-mail: {bulk_selection['skipped']}.",
+        )
 
     address_rows = []
     email_choices = []
@@ -1939,6 +1994,7 @@ def build_distribution_rows(queryset, request=None, params=None, *, apply_view=T
             "last_kind_label": KIND_LABELS.get(status.last_kind, status.last_kind),
             "regularity": regularity,
             "n_cat": latest_snapshot.n_cat if latest_snapshot else None,
+            "has_valid_email": bool(parse_email_addresses(distribution.email)["valid"]),
         }
 
         haystack = f"{distribution.client_title} {distribution.distr_no} {distribution.phone} {distribution.contact_name} {distribution.email}".lower()

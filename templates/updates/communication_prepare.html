@@ -49,7 +49,7 @@
     </div>
 </div>
 
-<form method="post" class="panel">
+<form method="post" class="panel communication-prepare-form">
     {% csrf_token %}
     <input type="hidden" name="prepare_action" value="create">
     {{ form.prepare_token }}
@@ -59,39 +59,54 @@
         <div class="message error">{{ form.non_field_errors }}</div>
     {% endif %}
 
-    <div class="grid">
-        <div>
+    <div class="form-two-column">
+        <div class="form-column">
             <h2>Адреса</h2>
-            <p class="muted">Один выбранный адрес создаст одно персональное письмо.</p>
+            <p class="field-help">Один выбранный адрес создаст одно персональное письмо.</p>
             {{ form.selected_emails.errors }}
             <div class="choice-list">
                 {{ form.selected_emails }}
             </div>
         </div>
-        <div>
+        <div class="form-column">
             <h2>Настройки письма</h2>
-            <label>{{ form.template.label }} {{ form.template }}</label>
-            {{ form.template.errors }}
-            <label>{{ form.channel.label }} {{ form.channel }}</label>
-            {{ form.channel.errors }}
-            <label>{{ form.digest.label }} {{ form.digest }}</label>
-            <p class="muted">Доступны только обзоры со статусом «Готов к использованию» и опубликованной версией.</p>
-            {{ form.digest.errors }}
-            <label>{{ form.package.label }} {{ form.package }}</label>
-            {{ form.package.errors }}
-            <label>{{ form.manual_update_reason.label }} {{ form.manual_update_reason }}</label>
-            <p class="muted">Нужно только если файловый шаблон выбран раньше 90 дней. Активный комплект можно приложить как ZIP к тестовому письму.</p>
-            {{ form.manual_update_reason.errors }}
+            <div class="field-group">
+                <label for="{{ form.template.id_for_label }}">{{ form.template.label }}</label>
+                {{ form.template }}
+                {{ form.template.errors }}
+            </div>
+            <div class="field-group">
+                <label for="{{ form.channel.id_for_label }}">{{ form.channel.label }}</label>
+                {{ form.channel }}
+                {{ form.channel.errors }}
+            </div>
+            <div class="field-group">
+                <label for="{{ form.digest.id_for_label }}">{{ form.digest.label }}</label>
+                {{ form.digest }}
+                <p class="field-help">Доступны только обзоры со статусом «Готов к использованию» и опубликованной версией.</p>
+                {{ form.digest.errors }}
+            </div>
+            <div class="field-group">
+                <label for="{{ form.package.id_for_label }}">{{ form.package.label }}</label>
+                {{ form.package }}
+                {{ form.package.errors }}
+            </div>
+            <div class="field-group">
+                <label for="{{ form.manual_update_reason.id_for_label }}">{{ form.manual_update_reason.label }}</label>
+                {{ form.manual_update_reason }}
+                <p class="field-help">Нужно только если файловый шаблон выбран раньше 90 дней. Активный комплект можно приложить как ZIP к тестовому письму.</p>
+                {{ form.manual_update_reason.errors }}
+            </div>
         </div>
     </div>
 
-    <div class="panel-subtle">
+    <div class="panel-subtle sender-settings">
         <strong>Служебные параметры отправителя</strong>
         <div>From: {{ from_name }} &lt;{{ from_email }}&gt;</div>
         <div>Reply-To: {{ reply_to }}</div>
     </div>
 
-    <div class="form-actions">
+    <div class="form-actions action-row">
         <button class="button primary" type="submit">Подготовить предпросмотр</button>
         <a class="button secondary" href="{% url 'distribution_list' %}">Отмена</a>
     </div>

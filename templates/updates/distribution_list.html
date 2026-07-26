@@ -5,7 +5,7 @@
 {% block page_title %}Дистрибутивы{% endblock %}
 
 {% block content %}
-<div class="section-title" style="margin-top: 0;">
+<div class="section-title page-actions" style="margin-top: 0;">
     <div>
         <h1>Единая таблица дистрибутивов</h1>
         <p class="page-subtitle">Поиск, рабочие представления, фильтры и экспорт текущей выборки.</p>
@@ -98,36 +98,52 @@
         <span class="desktop-label">Экспортировать текущую выборку XLSX ({{ total_found }})</span>
         <span class="mobile-label">Экспорт XLSX · {{ total_found }}</span>
     </a>
-    <form id="communication-selection-form" method="post" action="{% url 'communication_prepare' %}">
+    <form id="communication-selection-form" class="communication-selection-form" method="post" action="{% url 'communication_prepare' %}">
         {% csrf_token %}
-        <button class="button secondary" type="submit">Подготовить письма</button>
+        <input type="hidden" name="selection_query" value="{{ request.GET.urlencode }}">
+        <input type="hidden" name="selection_mode" value="" data-selection-mode-field>
+        <input type="hidden" name="selection_status" value="" data-selection-status-field>
+        <button class="button secondary" type="submit">Подготовить письмо</button>
     </form>
 </div>
 
 <div class="email-copy-toolbar" data-email-copy-toolbar>
-    <button type="button" class="button secondary compact" data-copy-selected-emails disabled>Копировать выбранные e-mail</button>
+    <button type="button" class="button secondary compact" data-copy-selected-emails disabled>Копировать e-mail</button>
     <span class="email-copy-status" data-email-copy-status>Выбрано адресов: 0</span>
-    <button type="button" class="button secondary compact" data-email-clear disabled>Сбросить выбор</button>
-    <label class="email-copy-toggle"><input type="checkbox" data-email-select-all> Выбрать все</label>
-    <button type="button" class="button secondary compact" data-email-select-status="red">SOS</button>
-    <button type="button" class="button secondary compact" data-email-select-status="orange">Связаться</button>
 </div>
 
 <div class="table-shell distribution-table-shell">
     <table class="compact-table distribution-table">
         <thead>
             <tr>
-                <th class="col-short">Письмо</th>
                 <th class="col-status"><a class="sort-link" href="{% sort_url request 'status' %}">Статус <span class="sort-indicator">{% sort_indicator request 'status' %}</span></a></th>
                 <th class="col-client"><a class="sort-link" href="{% sort_url request 'client' %}">Клиент <span class="sort-indicator">{% sort_indicator request 'client' %}</span></a></th>
                 <th class="col-distr"><a class="sort-link" href="{% sort_url request 'distr' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' %}</span></a></th>
                 <th class="col-short"><a class="sort-link" href="{% sort_url request 'curator' %}"><span class="desktop-th">Куратор</span><span class="mobile-th">Кур.</span> <span class="sort-indicator">{% sort_indicator request 'curator' %}</span></a></th>
                 <th class="col-date"><a class="sort-link" href="{% sort_url request 'last_update' %}"><span class="desktop-th">Последнее обновление</span><span class="mobile-th stacked-th">Последнее<br>обновл.</span> <span class="sort-indicator">{% sort_indicator request 'last_update' %}</span></a></th>
-                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'email' %}">E-mail <span class="sort-indicator">{% sort_indicator request 'email' %}</span></a></th>
+                <th class="col-wide email-select-head">
+                    <div class="email-header-tools">
+                        <label class="table-check-all" title="Выбрать e-mail во всей текущей выборке">
+                            <input type="checkbox" data-select-filtered-distributions form="communication-selection-form" aria-label="Выбрать или снять все доступные e-mail во всей текущей выборке">
+                            <span><a class="sort-link" href="{% sort_url request 'email' %}">E-mail <span class="sort-indicator">{% sort_indicator request 'email' %}</span></a></span>
+                        </label>
+                        <div class="bulk-select" data-bulk-select>
+                            <button class="button secondary compact" type="button" data-bulk-toggle aria-expanded="false" aria-controls="bulk-select-menu">Выбор</button>
+                            <div id="bulk-select-menu" class="bulk-select-menu" hidden>
+                                <button type="button" data-select-page-distributions>Отметить текущую страницу</button>
+                                <button type="button" data-select-filtered-menu>Отметить всю отобранную выборку</button>
+                                <button type="button" data-clear-distribution-selection>Снять выбор</button>
+                                <div class="bulk-select-group-label">По статусу</div>
+                                {% for item in communication_status_choices %}
+                                    <button type="button" data-select-page-status="{{ item.value }}">{{ item.label }}</button>
+                                {% endfor %}
+                            </div>
+                        </div>
+                    </div>
+                </th>
                 <th class="col-wide"><a class="sort-link" href="{% sort_url request 'contact' %}">Контакт <span class="sort-indicator">{% sort_indicator request 'contact' %}</span></a></th>
                 <th class="col-wide"><a class="sort-link" href="{% sort_url request 'phone' %}"><span class="desktop-th">Телефон</span><span class="mobile-th">Тел.</span> <span class="sort-indicator">{% sort_indicator request 'phone' %}</span></a></th>
-                <th class="col-short"><a class="sort-link" href="{% sort_url request 'days' %}"><span class="desktop-th">Дней прошло</span><span class="mobile-th">Дней</span> <span class="sort-indicator">{% sort_indicator request 'days' %}</span></a></th>
-                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'kind' %}"><span class="desktop-th">Последний способ</span><span class="mobile-th">Способ</span> <span class="sort-indicator">{% sort_indicator request 'kind' %}</span></a></th>
+                <th class="col-short"><a class="sort-link" href="{% sort_url request 'days' %}"><span class="desktop-th stacked-th">Дней<br>прошло</span><span class="mobile-th">Дней</span> <span class="sort-indicator">{% sort_indicator request 'days' %}</span></a></th>
                 <th class="col-short"><a class="sort-link" href="{% sort_url request 'docs' %}"><span class="desktop-th">Документов</span><span class="mobile-th">Док.</span> <span class="sort-indicator">{% sort_indicator request 'docs' %}</span></a></th>
                 <th class="col-wide"><a class="sort-link" href="{% sort_url request 'bank' %}"><span class="desktop-th">Состояние ИБ</span><span class="mobile-th">ИБ</span> <span class="sort-indicator">{% sort_indicator request 'bank' %}</span></a></th>
                 <th class="col-date"><a class="sort-link" href="{% sort_url request 'payed' %}"><span class="desktop-th">Срок оплаты</span><span class="mobile-th">Оплата</span> <span class="sort-indicator">{% sort_indicator request 'payed' %}</span></a></th>
@@ -140,7 +156,6 @@
         <tbody>
             {% for row in page.object_list %}
                 <tr>
-                    <td class="nowrap"><input type="checkbox" name="distribution_ids" value="{{ row.distribution.pk }}" form="communication-selection-form" aria-label="Выбрать клиента для подготовки письма"></td>
                     <td class="nowrap">
                         {% if row.display_status.can_clear_acknowledgement %}
                             <form class="status-action-form" method="post" action="{% url 'clear_distribution_warning' row.distribution.pk %}" onsubmit="return confirm('Вернуть обычный статус?');">
@@ -173,8 +188,8 @@
                     <td class="nowrap">{{ row.status.last_update_at|date:"d.m.Y H:i"|default:"-" }}</td>
                     <td class="contact-cell email-select-cell">
                         {% if row.distribution.email %}
-                            <div class="email-select">
-                                <input type="checkbox" data-email-source="{{ row.distribution.email }}" data-email-status="{{ row.status.color }}" aria-label="Выбрать e-mail клиента {{ row.distribution.client_title|default:'Без названия' }}">
+                            <div class="email-select{% if not row.has_valid_email %} email-select-disabled{% endif %}">
+                                <input type="checkbox" name="distribution_ids" value="{{ row.distribution.pk }}" form="communication-selection-form" data-email-source="{{ row.distribution.email }}" data-email-status="{{ row.display_status.color }}" {% if not row.has_valid_email %}disabled title="Нет корректного e-mail для подготовки письма"{% endif %} aria-label="Выбрать e-mail клиента {{ row.distribution.client_title|default:'Без названия' }} для подготовки письма">
                                 <span class="email-text">{{ row.distribution.email }}</span>
                             </div>
                         {% else %}
@@ -184,7 +199,6 @@
                     <td class="contact-cell">{{ row.distribution.contact_name|default:"-" }}</td>
                     <td class="contact-cell">{{ row.distribution.phone|default:"-" }}</td>
                     <td class="nowrap">{{ row.status.days_without_update|default:"-" }}</td>
-                    <td class="nowrap">{{ row.last_kind_label|default:"-" }}</td>
                     <td class="nowrap">{{ row.n_cat|default:"-" }}</td>
                     <td class="nowrap">{{ row.bank_status_label }}</td>
                     <td class="nowrap">{{ row.distribution.payed_till|date:"d.m.Y"|default:"-" }}</td>
@@ -194,7 +208,7 @@
                     <td class="nowrap">{{ row.regularity.average_interval_display }}</td>
                 </tr>
             {% empty %}
-                <tr><td colspan="17">Нет записей</td></tr>
+                <tr><td colspan="16">Нет записей</td></tr>
             {% endfor %}
         </tbody>
     </table>

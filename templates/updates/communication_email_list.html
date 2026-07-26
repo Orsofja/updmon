@@ -4,10 +4,10 @@
 {% block title %}Журнал писем{% endblock %}
 
 {% block content %}
-<div class="section-title">
+<div class="section-title communication-log-head">
     <div>
         <h1>Журнал писем</h1>
-        <p>Тестовая очередь и file-backend. Сохранение `.eml` не означает реальную отправку клиенту.</p>
+        <p class="page-subtitle">Тестовая очередь и file-backend. Сохранение `.eml` не означает реальную отправку клиенту.</p>
     </div>
     <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
 </div>
@@ -18,7 +18,7 @@
     <div class="alert warning">Тестовая очередь выключена настройкой EMAIL_SENDING_ENABLED=false.</div>
 {% endif %}
 
-<div class="filter-chips">
+<div class="filter-chips communication-log-filters">
     <a class="chip {% if not status %}active{% endif %}" href="{% url 'communication_email_list' %}">Все</a>
     {% for value,label in status_choices %}
         <a class="chip {% if status == value %}active{% endif %}" href="{% url 'communication_email_list' %}?status={{ value }}">{{ label }} · {{ status_counts|get_item:value|default:0 }}</a>

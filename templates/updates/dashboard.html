@@ -39,7 +39,7 @@
     </div>
 </section>
 
-<div class="section-title">
+<div class="section-title page-actions">
     <div>
         <h2>Требуют внимания сегодня</h2>
         <p class="page-subtitle">Клиенты с красным/SOS и оранжевым статусом, отсортированные по срочности.</p>
@@ -97,8 +97,12 @@
                             {% endif %}
                         </td>
                         <td class="client-cell">
-                            <a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a>
-                            <a class="cell-note" href="{% url 'communication_prepare' %}?distribution={{ row.distribution.pk }}">Подготовить письмо</a>
+                            <span class="client-action-line">
+                                <a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a>
+                                <a class="mail-icon-link" href="{% url 'communication_prepare' %}?distribution={{ row.distribution.pk }}" aria-label="Подготовить письмо для {{ row.distribution.client_title|default:'клиента без названия' }}" title="Подготовить письмо">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>
+                                </a>
+                            </span>
                         </td>
                         <td class="nowrap">
                             {% if row.distribution.distr_no %}
@@ -135,7 +139,7 @@
     {% endif %}
 </section>
 
-<div class="section-title">
+<div class="section-title page-actions">
     <div>
         <h2>Нерегулярно обновляются</h2>
         <p class="page-subtitle">Клиенты, у которых за анализируемый период неоднократно возникал перерыв больше установленной нормы.</p>
@@ -169,8 +173,12 @@
                 {% for row in dashboard.irregular_rows|slice:":10" %}
                     <tr>
                         <td class="client-cell">
-                            <a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a>
-                            <a class="cell-note" href="{% url 'communication_prepare' %}?distribution={{ row.distribution.pk }}">Подготовить письмо</a>
+                            <span class="client-action-line">
+                                <a class="table-link" href="{% url 'distribution_detail' row.distribution.pk %}">{{ row.distribution.client_title|default:"Без названия" }}</a>
+                                <a class="mail-icon-link" href="{% url 'communication_prepare' %}?distribution={{ row.distribution.pk }}" aria-label="Подготовить письмо для {{ row.distribution.client_title|default:'клиента без названия' }}" title="Подготовить письмо">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>
+                                </a>
+                            </span>
                         </td>
                         <td class="nowrap">
                             {% if row.distribution.distr_no %}
