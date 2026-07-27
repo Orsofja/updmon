@@ -2507,6 +2507,98 @@ class CommunicationQueueTests(CommunicationPreparationTests):
             self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
             self.assertEqual(email.send_attempts.count(), 2)
 
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=False, MAIL_RETRY_DELAY_SECONDS=300)
+    def test_worker_requeues_due_temporary_failure_without_manual_retry(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bad_path = Path(temp_dir) / "not-a-directory"
+            bad_path.write_text("occupied", encoding="utf-8")
+            good_dir = Path(temp_dir) / "outbox"
+            email = self.make_confirmed()
+            with override_settings(MAIL_FILE_OUTBOX_DIR=str(bad_path)):
+                queue_confirmed_emails([email.pk], actor=self.curator_user)
+                process_mail_queue_once(worker_id="file-worker", limit=1)
+
+            email.refresh_from_db()
+            first_attempt = email.send_attempts.get()
+            self.assertEqual(email.status, OutgoingEmail.Status.TEMPORARY_FAILED)
+            self.assertTrue(first_attempt.can_retry)
+            EmailSendAttempt.objects.filter(pk=first_attempt.pk).update(next_retry_at=timezone.now() - timedelta(seconds=1))
+
+            with override_settings(MAIL_FILE_OUTBOX_DIR=str(good_dir)):
+                processed = process_mail_queue_once(worker_id="file-worker", limit=1)
+
+            email.refresh_from_db()
+            first_attempt.refresh_from_db()
+            self.assertEqual(processed, 1)
+            self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
+            self.assertFalse(first_attempt.can_retry)
+            self.assertEqual(email.send_attempts.count(), 2)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=False, MAIL_RETRY_DELAY_SECONDS=300)
+    def test_worker_does_not_requeue_temporary_failure_before_retry_time(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bad_path = Path(temp_dir) / "not-a-directory"
+            bad_path.write_text("occupied", encoding="utf-8")
+            good_dir = Path(temp_dir) / "outbox"
+            email = self.make_confirmed()
+            with override_settings(MAIL_FILE_OUTBOX_DIR=str(bad_path)):
+                queue_confirmed_emails([email.pk], actor=self.curator_user)
+                process_mail_queue_once(worker_id="file-worker", limit=1)
+
+            with override_settings(MAIL_FILE_OUTBOX_DIR=str(good_dir)):
+                processed = process_mail_queue_once(worker_id="file-worker", limit=1)
+
+            email.refresh_from_db()
+            self.assertEqual(processed, 0)
+            self.assertEqual(email.status, OutgoingEmail.Status.TEMPORARY_FAILED)
+            self.assertEqual(email.send_attempts.count(), 1)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False, MAIL_STALE_SENDING_SECONDS=60)
+    def test_worker_marks_stale_sending_attempt_as_submission_unknown(self):
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+        claimed = claim_next_queued_email(worker_id="stale-worker")
+        attempt = EmailSendAttempt.objects.create(
+            email=claimed,
+            attempt_number=1,
+            backend="locmem",
+            worker_id="stale-worker",
+            status_before=OutgoingEmail.Status.SENDING,
+            status_after=OutgoingEmail.Status.SENDING,
+            started_at=timezone.now() - timedelta(seconds=120),
+        )
+
+        processed = process_mail_queue_once(worker_id="recovery-worker", limit=1)
+
+        email.refresh_from_db()
+        attempt.refresh_from_db()
+        self.assertEqual(processed, 0)
+        self.assertEqual(email.status, OutgoingEmail.Status.SUBMISSION_UNKNOWN)
+        self.assertEqual(attempt.result, EmailSendAttempt.AttemptResult.SUBMISSION_UNKNOWN)
+        self.assertFalse(attempt.can_retry)
+        self.assertEqual(email.send_attempts.count(), 1)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False, MAIL_STALE_SENDING_SECONDS=300)
+    def test_worker_does_not_touch_recent_sending_attempt(self):
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+        claimed = claim_next_queued_email(worker_id="active-worker")
+        EmailSendAttempt.objects.create(
+            email=claimed,
+            attempt_number=1,
+            backend="locmem",
+            worker_id="active-worker",
+            status_before=OutgoingEmail.Status.SENDING,
+            status_after=OutgoingEmail.Status.SENDING,
+        )
+
+        processed = process_mail_queue_once(worker_id="other-worker", limit=1)
+
+        email.refresh_from_db()
+        self.assertEqual(processed, 0)
+        self.assertEqual(email.status, OutgoingEmail.Status.SENDING)
+        self.assertEqual(email.send_attempts.get().result, EmailSendAttempt.AttemptResult.STARTED)
+
     @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
     def test_two_workers_do_not_claim_same_email(self):
         email = self.make_confirmed()
@@ -3495,12 +3587,14 @@ class UpdatePackageTests(TestCase):
             self.assertContains(response, "Сделать активным")
             self.assertNotContains(response, "Причина административного подтверждения")
 
-            borderline = self.make_package(token="0428", package_date=timezone.datetime(2026, 4, 28).date())
+            borderline_date = timezone.localdate() - timedelta(days=84)
+            borderline = self.make_package(token=borderline_date.strftime("%m%d"), package_date=borderline_date)
             response = self.client.get(reverse("update_package_detail", args=[borderline.pk]))
             self.assertContains(response, "Сделать активным")
             self.assertContains(response, "Причина административного подтверждения")
 
-            expired = self.make_package(token="0419", package_date=timezone.datetime(2026, 4, 19).date())
+            expired_date = timezone.localdate() - timedelta(days=91)
+            expired = self.make_package(token=expired_date.strftime("%m%d"), package_date=expired_date)
             response = self.client.get(reverse("update_package_detail", args=[expired.pk]))
             self.assertContains(response, "Активация недоступна")
             self.assertNotContains(response, "Сделать активным")

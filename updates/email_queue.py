@@ -432,6 +432,115 @@ def claim_next_queued_email(*, worker_id: str) -> OutgoingEmail | None:
         return email
 
 
+def recover_stale_sending_emails(*, worker_id: str) -> int:
+    validate_safe_mail_configuration(require_enabled=True)
+    stale_after = max(60, int(getattr(settings, "MAIL_STALE_SENDING_SECONDS", 1800) or 1800))
+    threshold = timezone.now() - timezone.timedelta(seconds=stale_after)
+    candidate_ids = list(
+        EmailSendAttempt.objects.filter(
+            result=EmailSendAttempt.AttemptResult.STARTED,
+            finished_at__isnull=True,
+            started_at__lte=threshold,
+            email__status=OutgoingEmail.Status.SENDING,
+        )
+        .order_by("started_at", "id")
+        .values_list("id", flat=True)
+    )
+    recovered = 0
+    for attempt_id in candidate_ids:
+        with transaction.atomic():
+            attempt = (
+                EmailSendAttempt.objects.select_for_update()
+                .select_related("email")
+                .filter(pk=attempt_id)
+                .first()
+            )
+            if attempt is None or attempt.result != EmailSendAttempt.AttemptResult.STARTED or attempt.finished_at is not None:
+                continue
+            email = OutgoingEmail.objects.select_for_update().get(pk=attempt.email_id)
+            if email.status != OutgoingEmail.Status.SENDING:
+                continue
+            latest_number = email.send_attempts.aggregate(number=Max("attempt_number"))["number"]
+            if attempt.attempt_number != latest_number:
+                continue
+            error = "Mail worker stopped before the SMTP result was recorded."
+            email.transition_to(OutgoingEmail.Status.SUBMISSION_UNKNOWN)
+            email.last_error = error
+            email.save(update_fields=["status", "last_error", "updated_at"])
+            attempt.finished_at = timezone.now()
+            attempt.status_after = email.status
+            attempt.result = EmailSendAttempt.AttemptResult.SUBMISSION_UNKNOWN
+            attempt.sanitized_error = error
+            attempt.can_retry = False
+            attempt.save(
+                update_fields=[
+                    "finished_at",
+                    "status_after",
+                    "result",
+                    "sanitized_error",
+                    "can_retry",
+                ]
+            )
+            log_user_action(
+                action_type=UserActionLog.ActionType.EMAIL_FAILED,
+                title="Email sending result is unknown after worker interruption",
+                distribution=email.distribution,
+                description=error,
+                metadata={"email_id": email.pk, "attempt_id": attempt.pk, "worker_id": worker_id},
+            )
+            recovered += 1
+    return recovered
+
+
+def requeue_due_temporary_failures(*, worker_id: str, limit: int | None = None) -> int:
+    validate_safe_mail_configuration(require_enabled=True)
+    now = timezone.now()
+    queryset = (
+        EmailSendAttempt.objects.filter(
+            result=EmailSendAttempt.AttemptResult.TEMPORARY_FAILED,
+            can_retry=True,
+            next_retry_at__isnull=False,
+            next_retry_at__lte=now,
+            email__status=OutgoingEmail.Status.TEMPORARY_FAILED,
+        )
+        .order_by("next_retry_at", "id")
+        .values_list("id", flat=True)
+    )
+    if limit is not None:
+        queryset = queryset[:limit]
+    candidate_ids = list(queryset)
+    requeued = 0
+    for attempt_id in candidate_ids:
+        with transaction.atomic():
+            attempt = (
+                EmailSendAttempt.objects.select_for_update()
+                .select_related("email")
+                .filter(pk=attempt_id)
+                .first()
+            )
+            if attempt is None or not attempt.can_retry or attempt.next_retry_at is None or attempt.next_retry_at > timezone.now():
+                continue
+            email = OutgoingEmail.objects.select_for_update().get(pk=attempt.email_id)
+            if email.status != OutgoingEmail.Status.TEMPORARY_FAILED:
+                continue
+            latest_number = email.send_attempts.aggregate(number=Max("attempt_number"))["number"]
+            if attempt.attempt_number != latest_number:
+                continue
+            attempt.can_retry = False
+            attempt.save(update_fields=["can_retry"])
+            email.transition_to(OutgoingEmail.Status.QUEUED)
+            email.last_error = ""
+            email.save(update_fields=["status", "queued_at", "last_error", "updated_at"])
+            log_user_action(
+                action_type=UserActionLog.ActionType.EMAIL_RETRIED,
+                title="Email automatically returned to queue after temporary failure",
+                distribution=email.distribution,
+                metadata={"email_id": email.pk, "attempt_id": attempt.pk, "worker_id": worker_id, "automatic": True},
+            )
+            requeued += 1
+    return requeued
+
+
 def process_email(email: OutgoingEmail, *, worker_id: str | None = None) -> EmailSendAttempt:
     mode = backend_mode()
     if mode not in SAFE_BACKENDS:
@@ -627,6 +736,9 @@ def retry_email(email: OutgoingEmail, *, actor, acknowledge_unknown_risk: bool =
 
 def process_mail_queue_once(*, worker_id: str | None = None, limit: int | None = None) -> int:
     worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}"
+    recover_stale_sending_emails(worker_id=worker_id)
+    requeue_limit = limit if limit is not None else None
+    requeue_due_temporary_failures(worker_id=worker_id, limit=requeue_limit)
     processed = 0
     while True:
         if limit is not None and processed >= limit:

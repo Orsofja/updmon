@@ -11,7 +11,7 @@ from updates.email_queue import MailQueueError, process_mail_queue_once, validat
 
 
 class Command(BaseCommand):
-    help = "Process the safe test/file email queue. Block C does not connect to SMTP."
+    help = "Process the configured email queue backend."
 
     def add_arguments(self, parser):
         parser.add_argument("--once", action="store_true", help="Process currently available queue and exit.")
@@ -36,10 +36,10 @@ class Command(BaseCommand):
 
         if options["once"]:
             processed = process_mail_queue_once(worker_id=worker_id, limit=options["limit"])
-            self.stdout.write(f"Processed {processed} queued test email(s).")
+            self.stdout.write(f"Processed {processed} queued email(s).")
             return
 
-        self.stdout.write("Mail worker started in safe test backend mode.")
+        self.stdout.write("Mail worker started.")
         while not stop_requested:
             if getattr(settings, "MAIL_EMERGENCY_STOP", False) or not getattr(settings, "EMAIL_SENDING_ENABLED", False):
                 time.sleep(getattr(settings, "MAIL_WORKER_POLL_SECONDS", 10))
