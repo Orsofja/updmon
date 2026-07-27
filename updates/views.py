@@ -810,6 +810,7 @@ TEMPLATE_VARIABLE_INFO = [
 SYNTHETIC_TEMPLATE_CONTEXT = {
     "client_name": "Тестовый клиент",
     "distribution_no": "1445",
+    "installation_path": r"C:\Baltikon",
     "last_update_date": "20.07.2026",
     "days_since_update": "78",
     "curator_name": "Куратор",
@@ -820,6 +821,7 @@ SYNTHETIC_TEMPLATE_CONTEXT = {
     "latest_update_digest": "<p>Краткий обзор обновлений.</p>",
     "package_title": "Комплект пополнения",
     "package_date": "06.07.2026",
+    "receive_path": r"C:\Baltikon\RECEIVE",
 }
 
 
@@ -986,6 +988,7 @@ def email_template_create(request):
             "template": None,
             "variables": TEMPLATE_VARIABLE_INFO,
             "preview": None,
+            "preview_context": SYNTHETIC_TEMPLATE_CONTEXT,
             "used_variables": [],
             "changes": [],
             "latest_version": None,
@@ -1051,6 +1054,7 @@ def email_template_detail(request, pk):
             "template": template,
             "variables": TEMPLATE_VARIABLE_INFO,
             "preview": preview,
+            "preview_context": SYNTHETIC_TEMPLATE_CONTEXT,
             "used_variables": used_variables,
             "changes": changes,
             "latest_version": latest_version,

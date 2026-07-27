@@ -1,13 +1,39 @@
+import re
+
 from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
 from django.core.exceptions import ValidationError as CoreValidationError
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.html import escape, strip_tags
 
 from .email_preparation import html_to_plain_text, sanitize_html, validate_template_variables
 from .models import ClientDistribution, CuratorAccount, EmailChannel, EmailTemplate, OutgoingEmail, StatusThreshold, UpdateDigest, UpdatePackage
 from .update_packages import package_date_from_token
+
+
+BLOCK_HTML_RE = re.compile(r"<\s*(p|h[1-6]|ul|ol|li|br)\b", re.I)
+
+
+def preserve_plain_text_linebreaks_as_html(value: str) -> str:
+    html = (value or "").strip()
+    html = re.sub(r"<\s*div[^>]*>\s*<\s*br\s*/?\s*>\s*</\s*div\s*>", "<p><br></p>", html, flags=re.I)
+    html = re.sub(r"<\s*div[^>]*>", "<p>", html, flags=re.I)
+    html = re.sub(r"</\s*div\s*>", "</p>", html, flags=re.I)
+    if not html or BLOCK_HTML_RE.search(html):
+        return html
+    text = strip_tags(html)
+    if "\n" not in text and "\r" not in text:
+        return html
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    paragraphs = []
+    for paragraph in re.split(r"\n{2,}", normalized):
+        lines = [escape(line) for line in paragraph.split("\n")]
+        paragraphs.append(f"<p>{'<br>'.join(lines)}</p>")
+    return "".join(paragraphs)
+
+
 from .excel_importer import excel_distribution_numbers
 from .utils import normalize_distribution_no
 
@@ -258,7 +284,7 @@ class EmailTemplateDraftForm(forms.ModelForm):
         fields = ("name", "kind", "subject", "html_body", "text_body", "is_active", "staff_only")
         widgets = {
             "html_body": forms.Textarea(attrs={"rows": 12, "data-editor-source": "html"}),
-            "text_body": forms.Textarea(attrs={"rows": 8}),
+            "text_body": forms.Textarea(attrs={"rows": 8, "class": "template-textarea"}),
         }
 
     def __init__(self, *args, **kwargs):
@@ -277,7 +303,7 @@ class EmailTemplateDraftForm(forms.ModelForm):
             self.fields["auto_text"].initial = not bool(self.instance.text_body.strip())
 
     def clean_html_body(self):
-        return sanitize_html(self.cleaned_data.get("html_body", ""))
+        return sanitize_html(preserve_plain_text_linebreaks_as_html(self.cleaned_data.get("html_body", "")))
 
     def clean(self):
         cleaned = super().clean()
@@ -335,7 +361,7 @@ class UpdateDigestDraftForm(forms.ModelForm):
             self.fields["auto_text"].initial = not bool(self.instance.text_body.strip())
 
     def clean_html_body(self):
-        return sanitize_html(self.cleaned_data.get("html_body", ""))
+        return sanitize_html(preserve_plain_text_linebreaks_as_html(self.cleaned_data.get("html_body", "")))
 
     def clean(self):
         cleaned = super().clean()

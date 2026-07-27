@@ -1314,6 +1314,48 @@ class EmailTemplateManagementUITests(TestCase):
         self.assertIn('href="https://safe.example"', template.html_body)
         self.assertIn("Text", template.text_body)
 
+    def test_save_draft_preserves_plain_text_line_breaks_as_html(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.post(
+            reverse("email_template_create"),
+            {
+                "name": "Signature line breaks",
+                "kind": EmailTemplate.TemplateKind.SOFT_REMINDER,
+                "subject": "Subject",
+                "html_body": "С уважением,\n{{ curator_name }}\n{{ curator_position }}\nТел.: {{ curator_phone }}\n{{ curator_signature }}",
+                "text_body": "",
+                "auto_text": "on",
+                "is_active": "on",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        template = EmailTemplate.objects.get(name="Signature line breaks")
+        self.assertIn("<p>С уважением,<br>{{ curator_name }}<br>{{ curator_position }}<br>Тел.: {{ curator_phone }}<br>{{ curator_signature }}</p>", template.html_body)
+        self.assertIn("С уважением,\n{{ curator_name }}\n{{ curator_position }}\nТел.: {{ curator_phone }}", template.text_body)
+
+    def test_save_draft_converts_editor_div_lines_to_safe_paragraphs(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.post(
+            reverse("email_template_create"),
+            {
+                "name": "Editor div lines",
+                "kind": EmailTemplate.TemplateKind.SOFT_REMINDER,
+                "subject": "Subject",
+                "html_body": "<div>С уважением,</div><div>{{ curator_name }}</div><div>{{ curator_phone }}</div><div>{{ curator_position }}</div><div>{{ curator_signature }}</div>",
+                "text_body": "",
+                "auto_text": "on",
+                "is_active": "on",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        template = EmailTemplate.objects.get(name="Editor div lines")
+        self.assertIn("<p>{{ curator_name }}</p><p>{{ curator_phone }}</p>", template.html_body)
+        self.assertIn("{{ curator_name }}\n{{ curator_phone }}\n{{ curator_position }}", template.text_body)
+
     def test_sanitizer_preserves_allowed_formatting_links_and_lists(self):
         self.client.login(username="manager", password="password")
 
@@ -1606,6 +1648,23 @@ class EmailTemplateManagementUITests(TestCase):
         self.assertContains(response, 'aria-label="Жирный"')
         self.assertContains(response, 'title="Вставить ссылку"')
         self.assertContains(response, 'aria-pressed="false"')
+
+    def test_template_editor_uses_compact_two_column_live_preview_layout(self):
+        self.client.login(username="manager", password="password")
+
+        response = self.client.get(reverse("email_template_detail", args=[self.template.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'class="template-editor-bar"')
+        self.assertContains(response, 'class="template-settings-grid"')
+        self.assertContains(response, 'class="variable-chip-list"')
+        self.assertContains(response, 'data-template-tab="html"')
+        self.assertContains(response, 'data-template-tab="text"')
+        self.assertContains(response, 'data-template-preview-frame')
+        self.assertContains(response, 'data-preview-mode="desktop"')
+        self.assertContains(response, 'data-preview-mode="mobile"')
+        self.assertContains(response, 'form="template-draft-form"')
+        self.assertContains(response, 'form="template-publish-form"')
 
     def test_changing_draft_does_not_change_existing_outgoing_email(self):
         version = self.template.create_version(created_by=self.manager)

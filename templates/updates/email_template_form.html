@@ -4,187 +4,175 @@
 {% block page_title %}Шаблоны писем{% endblock %}
 
 {% block content %}
-<div class="section-title">
-    <div>
-        <h1>{% if template %}{{ template.name }}{% else %}Новый шаблон письма{% endif %}</h1>
-        <p>Сохранение меняет только черновик. Для использования в новых письмах нужно отдельно опубликовать версию.</p>
+<div class="template-editor-page" data-template-editor-page>
+    <div class="template-editor-bar">
+        <div class="template-editor-title">
+            <h1>{% if template %}{{ template.name }}{% else %}Новый шаблон письма{% endif %}</h1>
+            <span class="template-status-pill">{% if template %}{% if latest_version %}v{{ latest_version.version_number }} опубликована{% else %}Черновик{% endif %}{% else %}Новый черновик{% endif %}</span>
+            <span class="template-save-state" data-save-state>{% if template %}Сохранено{% else %}Не сохранён{% endif %}</span>
+        </div>
+        <div class="template-editor-actions">
+            <a class="button secondary" href="{% url 'email_template_list' %}">Отмена</a>
+            <button class="button secondary" type="submit" form="template-draft-form">Сохранить</button>
+            {% if template %}
+                <button class="button primary" type="submit" form="template-publish-form" onclick="return confirm('Опубликовать новую версию шаблона?');">Опубликовать версию</button>
+            {% else %}
+                <button class="button primary" type="button" disabled title="Сначала сохраните черновик">Опубликовать версию</button>
+            {% endif %}
+        </div>
     </div>
-    <a class="button secondary" href="{% url 'email_template_list' %}">К списку</a>
-</div>
 
-<div class="editor-layout">
-    <section class="panel">
-        <form method="post" data-template-editor-form>
+    {% if template %}
+        <form id="template-publish-form" method="post">
             {% csrf_token %}
-            <input type="hidden" name="template_action" value="save">
-            {% if form.non_field_errors %}<div class="message error">{{ form.non_field_errors }}</div>{% endif %}
+            <input type="hidden" name="template_action" value="publish">
+        </form>
+    {% endif %}
 
-            <div class="field-grid">
+    <form id="template-draft-form" method="post" data-template-editor-form>
+        {% csrf_token %}
+        <input type="hidden" name="template_action" value="save">
+        {% if form.non_field_errors %}<div class="message error">{{ form.non_field_errors }}</div>{% endif %}
+
+        <section class="panel template-settings-panel">
+            <div class="template-settings-grid">
                 <label>{{ form.name.label }} {{ form.name }} {{ form.name.errors }}</label>
                 <label>{{ form.kind.label }} {{ form.kind }} {{ form.kind.errors }}</label>
                 <label>{{ form.subject.label }} {{ form.subject }} {{ form.subject.errors }}</label>
             </div>
-
-            <div class="field-grid">
+            <div class="template-flags">
                 <label>{{ form.is_active }} {{ form.is_active.label }}</label>
                 <label>{{ form.staff_only }} {{ form.staff_only.label }}</label>
                 <label>{{ form.auto_text }} {{ form.auto_text.label }}</label>
             </div>
-
-            <h2>Текст письма</h2>
-            {{ form.html_body.errors }}
-            <div class="editor-toolbar" role="toolbar" aria-label="Форматирование письма">
-                <button type="button" data-editor-command="formatBlock" data-editor-value="p" title="Обычный текст" aria-label="Обычный текст">Обычный текст</button>
-                <button type="button" data-editor-command="formatBlock" data-editor-value="h2" title="Заголовок" aria-label="Заголовок">Заголовок</button>
-                <button type="button" data-editor-command="bold" title="Жирный" aria-label="Жирный" aria-pressed="false">B</button>
-                <button type="button" data-editor-command="italic" title="Курсив" aria-label="Курсив" aria-pressed="false">I</button>
-                <button type="button" data-editor-command="insertUnorderedList" title="Маркированный список" aria-label="Маркированный список">Список</button>
-                <button type="button" data-editor-command="insertOrderedList" title="Нумерованный список" aria-label="Нумерованный список">1. Список</button>
-                <button type="button" data-editor-link title="Вставить ссылку" aria-label="Вставить ссылку">Ссылка</button>
-                <button type="button" data-editor-command="removeFormat" title="Очистить форматирование" aria-label="Очистить форматирование">Очистить</button>
-            </div>
-            <div class="rich-editor" contenteditable="true" data-rich-editor aria-label="Текст письма">{{ form.html_body.value|default_if_none:""|safe }}</div>
-            <div class="source-html-toggle">
-                <button class="button secondary compact" type="button" data-source-toggle>Исходный HTML</button>
-            </div>
-            <div class="source-html-panel" data-source-panel>
-                {{ form.html_body }}
-                <p class="muted">{{ form.html_body.help_text }}</p>
-            </div>
-
-            <h2>Текстовая версия</h2>
-            <p class="muted">{{ form.text_body.help_text }}</p>
-            {{ form.text_body.errors }}
-            {{ form.text_body }}
-
-            <div class="form-actions">
-                <button class="button primary" type="submit">Сохранить черновик</button>
-                <a class="button secondary" href="{% url 'email_template_list' %}">Отмена</a>
-            </div>
-        </form>
-    </section>
-
-    <aside class="variables-panel">
-        <section class="panel">
-            <h2>Переменные письма</h2>
-            <p class="muted">Вставляйте переменные кнопкой или вручную в формате <span class="variable-token">{% templatetag openvariable %} client_name {% templatetag closevariable %}</span>.</p>
-            {% for item in variables %}
-                <div class="variable-item">
-                    <strong>{{ item.name }}</strong>
-                    <span class="variable-token">{% templatetag openvariable %} {{ item.variable }} {% templatetag closevariable %}</span>
-                    <span class="muted">{{ item.description }}</span>
-                    <span class="muted">Пример: {{ item.example }}</span>
-                    <button class="button secondary compact" type="button" data-insert-variable="{% templatetag openvariable %} {{ item.variable }} {% templatetag closevariable %}" title="Вставить переменную {{ item.variable }}" aria-label="Вставить переменную {{ item.variable }}">Вставить</button>
-                </div>
-            {% endfor %}
+            <p class="template-help-line">Сохранение меняет только черновик. Для использования в новых письмах шаблон должен быть активен и опубликован отдельной версией.</p>
         </section>
-    </aside>
-</div>
 
-{% if template %}
-    <section class="panel">
-        <div class="section-title">
-            <div>
-                <h2>Предпросмотр публикации</h2>
-                <p>Показывается на синтетических данных. Реальные письма и очередь здесь не создаются.</p>
+        <section class="panel template-variables-panel">
+            <div class="template-variables-head">
+                <h2>Переменные</h2>
+                <input class="variable-search" type="search" placeholder="Найти переменную..." data-variable-search aria-label="Найти переменную">
             </div>
-            <form method="post">
-                {% csrf_token %}
-                <input type="hidden" name="template_action" value="publish">
-                <button class="button primary" type="submit">Опубликовать версию</button>
-            </form>
-        </div>
+            <div class="variable-chip-list" aria-label="Часто используемые переменные">
+                {% for item in variables|slice:":10" %}
+                    <button class="variable-chip" type="button" data-variable-row data-variable-name="{{ item.name|lower }}" data-variable-token="{{ item.variable }}" data-insert-variable="{% templatetag openvariable %} {{ item.variable }} {% templatetag closevariable %}" title="{{ item.description }}">
+                        {{ item.name }} <strong>+</strong>
+                    </button>
+                {% endfor %}
+            </div>
+            <details class="variables-drawer">
+                <summary>Все переменные</summary>
+                <div class="variable-all-list">
+                    {% for item in variables %}
+                        <div class="variable-all-row" data-variable-row data-variable-name="{{ item.name|lower }}" data-variable-token="{{ item.variable }}">
+                            <strong>{{ item.name }}</strong>
+                            <span class="variable-token">{% templatetag openvariable %} {{ item.variable }} {% templatetag closevariable %}</span>
+                            <span class="muted">{{ item.example }}</span>
+                            <button class="button secondary compact" type="button" data-insert-variable="{% templatetag openvariable %} {{ item.variable }} {% templatetag closevariable %}">Вставить</button>
+                        </div>
+                    {% endfor %}
+                </div>
+            </details>
+        </section>
 
-        <div class="grid">
-            <div>
-                <h3>Основные сведения</h3>
-                <dl class="definition-list">
-                    <dt>Название</dt><dd>{{ template.name }}</dd>
-                    <dt>Тип</dt><dd>{{ template.get_kind_display }}</dd>
-                    <dt>Статус</dt><dd>{% if template.is_active %}Активен{% else %}Выключен{% endif %}</dd>
-                    <dt>Текущая версия</dt><dd>{% if latest_version %}v{{ latest_version.version_number }}{% else %}нет опубликованных версий{% endif %}</dd>
-                </dl>
-            </div>
-            <div>
-                <h3>Использованные переменные</h3>
-                {% if used_variables %}
-                    <div class="chips">
-                        {% for variable in used_variables %}<span class="chip">{{ variable }}</span>{% endfor %}
+        <div class="template-workspace">
+            <section class="panel template-editor-card">
+                <div class="template-tabs" role="tablist" aria-label="Содержание шаблона">
+                    <button class="template-tab is-active" type="button" role="tab" aria-selected="true" data-template-tab="html">HTML</button>
+                    <button class="template-tab" type="button" role="tab" aria-selected="false" data-template-tab="text">Текстовая версия</button>
+                </div>
+                <div class="template-tab-panel is-active" data-template-tab-panel="html">
+                    {{ form.html_body.errors }}
+                    <div class="editor-toolbar" role="toolbar" aria-label="Форматирование письма">
+                        <button type="button" data-editor-command="formatBlock" data-editor-value="p" title="Обычный текст" aria-label="Обычный текст">Абзац</button>
+                        <button type="button" data-editor-command="formatBlock" data-editor-value="h2" title="Заголовок" aria-label="Заголовок">H2</button>
+                        <button type="button" data-editor-command="bold" title="Жирный" aria-label="Жирный" aria-pressed="false">B</button>
+                        <button type="button" data-editor-command="italic" title="Курсив" aria-label="Курсив" aria-pressed="false">I</button>
+                        <button type="button" data-editor-command="insertUnorderedList" title="Маркированный список" aria-label="Маркированный список">•</button>
+                        <button type="button" data-editor-command="insertOrderedList" title="Нумерованный список" aria-label="Нумерованный список">1.</button>
+                        <button type="button" data-editor-link title="Вставить ссылку" aria-label="Вставить ссылку">Ссылка</button>
+                        <button type="button" data-editor-command="removeFormat" title="Очистить форматирование" aria-label="Очистить форматирование">Очистить</button>
+                        <span class="toolbar-divider" aria-hidden="true"></span>
+                        <button type="button" data-source-toggle title="Показать исходный HTML" aria-label="Показать исходный HTML">HTML</button>
                     </div>
+                    <div class="rich-editor" contenteditable="true" data-rich-editor aria-label="HTML-текст письма">{{ form.html_body.value|default_if_none:""|safe }}</div>
+                    <div class="source-html-panel" data-source-panel>
+                        {{ form.html_body }}
+                        <p class="muted">{{ form.html_body.help_text }}</p>
+                    </div>
+                </div>
+                <div class="template-tab-panel" data-template-tab-panel="text">
+                    <p class="muted">{{ form.text_body.help_text }}</p>
+                    {{ form.text_body.errors }}
+                    {{ form.text_body }}
+                </div>
+            </section>
+
+            <aside class="template-preview-column">
+                <section class="panel template-preview-card">
+                    <div class="template-preview-head">
+                        <h2 class="template-card-title">Предпросмотр письма</h2>
+                        <div class="button-row">
+                            <button class="button secondary compact is-active" type="button" data-preview-mode="desktop">ПК</button>
+                            <button class="button secondary compact" type="button" data-preview-mode="mobile">Моб.</button>
+                        </div>
+                    </div>
+                    <div class="template-preview-meta">
+                        <span>Тестовые данные</span>
+                        <span>·</span>
+                        <span data-preview-freshness>по текущему черновику</span>
+                    </div>
+                    <div class="template-preview-subject" data-preview-subject>{% if preview %}{{ preview.subject }}{% else %}Тема письма{% endif %}</div>
+                    <iframe class="template-preview-frame" sandbox="" data-template-preview-frame srcdoc="{% if preview %}{{ preview.html|escape }}{% endif %}"></iframe>
+                    <pre class="plain-preview template-preview-text" data-preview-text>{% if preview %}{{ preview.text }}{% endif %}</pre>
+                    <div class="preview-box">
+                        <strong>Вложение</strong>
+                        <p class="muted">В реальном письме ZIP фиксируется при подготовке письма. Здесь показан только шаблон содержания.</p>
+                    </div>
+                </section>
+            </aside>
+        </div>
+    </form>
+
+    {% if template %}
+        <section class="panel template-versions-compact">
+            <div class="section-title">
+                <div>
+                    <h2>Изменения и версии</h2>
+                    <p class="muted">Кратко по сравнению с текущей опубликованной версией. Полная история доступна отдельными просмотрами версий.</p>
+                </div>
+            </div>
+            {% if changes %}
+                <div class="template-change-list">
+                    {% for item in changes %}
+                        <div class="template-change-row">
+                            <strong>{{ item.field }}</strong>
+                            <code class="technical">{{ item.summary|truncatechars:180 }}</code>
+                            <span class="status-badge yellow"><span class="status-dot"></span>Есть отличие</span>
+                        </div>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <p class="muted">Отличий от текущей опубликованной версии нет.</p>
+            {% endif %}
+
+            <div class="template-version-strip">
+                {% if versions %}
+                    {% for version in versions|slice:":5" %}
+                        <span class="template-version-pill {% if latest_version.pk == version.pk %}is-current{% endif %}">
+                            v{{ version.version_number }} · {{ version.created_at|date:"d.m.Y H:i" }}
+                            <a href="{% url 'email_template_version_detail' template.pk version.version_number %}">Просмотр</a>
+                        </span>
+                    {% endfor %}
                 {% else %}
-                    <p class="muted">Переменные не используются.</p>
+                    <span class="muted">Опубликованных версий пока нет.</span>
                 {% endif %}
             </div>
-        </div>
+        </section>
+    {% endif %}
+</div>
 
-        {% if preview %}
-            <h3>Тема</h3>
-            <div class="preview-box">{{ preview.subject }}</div>
-            <div class="grid">
-                <div>
-                    <h3>HTML</h3>
-                    <div class="preview-box">{{ preview.html|safe }}</div>
-                </div>
-                <div>
-                    <h3>Текст</h3>
-                    <div class="plain-preview">{{ preview.text }}</div>
-                </div>
-            </div>
-        {% else %}
-            <div class="message warning">Предпросмотр недоступен, пока в черновике есть ошибки.</div>
-        {% endif %}
-
-        <h3>Отличия от предыдущей версии</h3>
-        {% if changes %}
-            <div class="version-list">
-                {% for item in changes %}
-                    <div>
-                        <strong>{{ item.field }}</strong>
-                        <div class="diff-box">{{ item.summary }}</div>
-                    </div>
-                {% endfor %}
-            </div>
-        {% else %}
-            <p class="muted">Отличий от текущей опубликованной версии нет.</p>
-        {% endif %}
-    </section>
-
-    <section class="panel">
-        <h2>История версий</h2>
-        {% if versions %}
-            <div class="version-list">
-                {% for version in versions %}
-                    <article class="version-card">
-                        <div class="section-title">
-                            <div>
-                                <h3>Версия {{ version.version_number }}</h3>
-                                <p>{{ version.created_at|date:"d.m.Y H:i" }}{% if version.created_by %} · {{ version.created_by.username }}{% endif %}</p>
-                            </div>
-                            {% if latest_version.pk == version.pk %}
-                                <span class="status-badge green"><span class="status-dot"></span>Текущая опубликованная</span>
-                            {% else %}
-                                <span class="status-badge gray"><span class="status-dot"></span>Предыдущая</span>
-                            {% endif %}
-                        </div>
-                        <p><strong>Тема:</strong> {{ version.subject }}</p>
-                        <div class="button-row">
-                            <a class="button secondary compact" href="{% url 'email_template_version_detail' template.pk version.version_number %}">Просмотр</a>
-                            <form method="post" action="{% url 'email_template_use_version_as_draft' template.pk version.version_number %}">
-                                {% csrf_token %}
-                                <button class="button secondary compact" type="submit">Сделать черновик из версии</button>
-                            </form>
-                        </div>
-                    </article>
-                {% endfor %}
-            </div>
-        {% else %}
-            <div class="empty-state compact">
-                <h2>Опубликованных версий пока нет</h2>
-                <p>Сохраните черновик и нажмите «Опубликовать версию», чтобы шаблон стал доступен при подготовке писем.</p>
-            </div>
-        {% endif %}
-    </section>
-{% endif %}
+{{ preview_context|json_script:"template-preview-context" }}
 
 <script>
 (function () {
@@ -193,13 +181,82 @@
     const source = document.querySelector("[data-editor-source]");
     const textBody = document.getElementById("id_text_body");
     const autoText = document.getElementById("id_auto_text");
+    const subject = document.getElementById("id_subject");
+    const previewFrame = document.querySelector("[data-template-preview-frame]");
+    const previewSubject = document.querySelector("[data-preview-subject]");
+    const previewText = document.querySelector("[data-preview-text]");
+    const saveState = document.querySelector("[data-save-state]");
+    const contextNode = document.getElementById("template-preview-context");
+    const previewContext = contextNode ? JSON.parse(contextNode.textContent) : {};
     let focusedField = editor;
     let savedRange = null;
+    let dirty = false;
 
+    function escapeHtml(value) {
+        return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;"
+        }[char]));
+    }
+    const variablePattern = new RegExp("\\{\\{\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}", "g");
+    function renderTemplate(text, htmlMode) {
+        return String(text || "").replace(variablePattern, (match, key) => {
+            const value = previewContext[key] ?? "";
+            if (htmlMode && key === "latest_update_digest") return String(value);
+            return htmlMode ? escapeHtml(value) : String(value);
+        });
+    }
+    function htmlToText(html) {
+        const holder = document.createElement("div");
+        holder.innerHTML = html || "";
+        return holder.innerText.replace(/\n{3,}/g, "\n\n").trim();
+    }
+    function plainLinesToHtml(value) {
+        const normalized = String(value || "").replace(/\r\n?/g, "\n").trim();
+        if (!normalized) return "";
+        return normalized
+            .split(/\n{2,}/)
+            .map((paragraph) => `<p>${paragraph.split("\n").map((line) => escapeHtml(line)).join("<br>")}</p>`)
+            .join("");
+    }
+    function normalizeEditorHtml(value) {
+        let html = String(value || "").trim();
+        if (!html) return "";
+        html = html
+            .replace(/<div[^>]*><br\s*\/?><\/div>/gi, "<p><br></p>")
+            .replace(/<div[^>]*>/gi, "<p>")
+            .replace(/<\/div>/gi, "</p>");
+        if (/<(p|h[1-6]|ul|ol|li|br)\b/i.test(html)) return html;
+        const holder = document.createElement("div");
+        holder.innerHTML = html;
+        const text = editor ? editor.innerText : holder.textContent || html;
+        if (text.includes("\n")) return plainLinesToHtml(text);
+        return html;
+    }
     function syncSource() {
-        if (source && editor) {
-            source.value = editor.innerHTML;
+        if (source && editor) source.value = normalizeEditorHtml(editor.innerHTML);
+    }
+    function syncEditor() {
+        if (source && editor && document.activeElement === source) editor.innerHTML = source.value;
+    }
+    function buildPreview() {
+        syncSource();
+        const renderedSubject = renderTemplate(subject ? subject.value : "", false) || "Тема письма";
+        const renderedHtml = renderTemplate(source ? source.value : "", true);
+        const renderedText = autoText && autoText.checked ? htmlToText(renderedHtml) : renderTemplate(textBody ? textBody.value : "", false);
+        if (previewSubject) previewSubject.textContent = renderedSubject;
+        if (previewText) previewText.textContent = renderedText;
+        if (previewFrame) {
+            previewFrame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#172033;margin:20px;}a{color:#1D4ED8;}p{margin:0 0 14px;}h2{font-size:18px;margin:0 0 12px;}ul,ol{padding-left:22px;}hr{border:0;border-top:1px solid #E2E8F0;margin:18px 0;}</style></head><body>${renderedHtml}</body></html>`;
         }
+    }
+    function markDirty() {
+        dirty = true;
+        if (saveState) saveState.textContent = "Есть изменения";
+        buildPreview();
     }
     function rememberSelection() {
         const selection = window.getSelection();
@@ -208,11 +265,10 @@
         }
     }
     function restoreSelection() {
-        if (savedRange) {
-            const selection = window.getSelection();
-            selection.removeAllRanges();
-            selection.addRange(savedRange);
-        }
+        if (!savedRange) return;
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(savedRange);
     }
     function updateToolbarState() {
         document.querySelectorAll("[data-editor-command='bold'], [data-editor-command='italic']").forEach((button) => {
@@ -222,11 +278,6 @@
                 button.setAttribute("aria-pressed", "false");
             }
         });
-    }
-    function syncEditor() {
-        if (source && editor) {
-            editor.innerHTML = source.value;
-        }
     }
     function insertText(text) {
         const target = focusedField || editor;
@@ -243,7 +294,24 @@
             target.selectionStart = target.selectionEnd = start + text.length;
             target.focus();
         }
+        markDirty();
     }
+
+    document.querySelectorAll("[data-template-tab]").forEach((button) => {
+        button.addEventListener("click", () => {
+            const tab = button.dataset.templateTab;
+            document.querySelectorAll("[data-template-tab]").forEach((item) => {
+                item.classList.toggle("is-active", item === button);
+                item.setAttribute("aria-selected", item === button ? "true" : "false");
+            });
+            document.querySelectorAll("[data-template-tab-panel]").forEach((panel) => {
+                panel.classList.toggle("is-active", panel.dataset.templateTabPanel === tab);
+            });
+            window.localStorage.setItem("updmon.templateEditor.tab", tab);
+        });
+    });
+    const savedTab = window.localStorage.getItem("updmon.templateEditor.tab");
+    if (savedTab) document.querySelector(`[data-template-tab="${savedTab}"]`)?.click();
 
     document.querySelectorAll("[data-editor-command]").forEach((button) => {
         button.addEventListener("click", () => {
@@ -252,57 +320,75 @@
             syncSource();
             updateToolbarState();
             rememberSelection();
+            markDirty();
         });
     });
-    const linkButton = document.querySelector("[data-editor-link]");
-    if (linkButton) {
-        linkButton.addEventListener("click", () => {
-            const url = window.prompt("Адрес ссылки");
-            if (url && /^(https?:\/\/|mailto:)/i.test(url)) {
-                editor.focus();
-                restoreSelection();
-                document.execCommand("createLink", false, url);
-                syncSource();
-                rememberSelection();
-            }
-        });
-    }
+    document.querySelector("[data-editor-link]")?.addEventListener("click", () => {
+        const url = window.prompt("Адрес ссылки");
+        if (url && /^(https?:\/\/|mailto:)/i.test(url)) {
+            editor.focus();
+            restoreSelection();
+            document.execCommand("createLink", false, url);
+            syncSource();
+            rememberSelection();
+            markDirty();
+        }
+    });
     document.querySelectorAll("[data-insert-variable]").forEach((button) => {
         button.addEventListener("click", () => insertText(button.dataset.insertVariable));
     });
     document.querySelectorAll("input, textarea, [contenteditable='true']").forEach((field) => {
         field.addEventListener("focus", () => { focusedField = field; });
+        if (field !== editor) field.addEventListener("input", markDirty);
     });
     if (editor) {
-        editor.addEventListener("input", syncSource);
+        editor.addEventListener("input", () => { syncSource(); markDirty(); });
         editor.addEventListener("keyup", () => { rememberSelection(); updateToolbarState(); });
         editor.addEventListener("mouseup", () => { rememberSelection(); updateToolbarState(); });
         editor.addEventListener("focus", rememberSelection);
-        editor.addEventListener("paste", (event) => {
+        editor.addEventListener("paste", () => window.setTimeout(() => { syncSource(); markDirty(); }, 0));
+    }
+    if (source) source.addEventListener("input", () => { syncEditor(); markDirty(); });
+    document.querySelector("[data-source-toggle]")?.addEventListener("click", () => {
+        document.querySelector("[data-source-panel]")?.classList.toggle("is-open");
+    });
+    document.querySelector("[data-variable-search]")?.addEventListener("input", (event) => {
+        const query = event.target.value.trim().toLowerCase();
+        document.querySelectorAll("[data-variable-row]").forEach((row) => {
+            const haystack = `${row.dataset.variableName || ""} ${row.dataset.variableToken || ""}`.toLowerCase();
+            row.hidden = query && !haystack.includes(query);
+        });
+    });
+    document.querySelectorAll("[data-preview-mode]").forEach((button) => {
+        button.addEventListener("click", () => {
+            const isMobile = button.dataset.previewMode === "mobile";
+            document.querySelectorAll("[data-preview-mode]").forEach((item) => item.classList.toggle("is-active", item === button));
+            previewFrame?.classList.toggle("is-mobile", isMobile);
+        });
+    });
+    autoText?.addEventListener("change", () => {
+        if (textBody) textBody.readOnly = autoText.checked;
+        markDirty();
+    });
+    if (textBody && autoText) textBody.readOnly = autoText.checked;
+    form?.addEventListener("submit", () => {
+        syncSource();
+        dirty = false;
+        if (saveState) saveState.textContent = "Сохранение...";
+    });
+    document.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
             event.preventDefault();
-            const text = (event.clipboardData || window.clipboardData).getData("text/plain");
-            document.execCommand("insertText", false, text);
             syncSource();
-            rememberSelection();
-        });
-    }
-    if (source) {
-        source.addEventListener("input", syncEditor);
-    }
-    const sourceToggle = document.querySelector("[data-source-toggle]");
-    const sourcePanel = document.querySelector("[data-source-panel]");
-    if (sourceToggle && sourcePanel) {
-        sourceToggle.addEventListener("click", () => sourcePanel.classList.toggle("is-open"));
-    }
-    if (form) {
-        form.addEventListener("submit", syncSource);
-    }
-    if (autoText && textBody) {
-        autoText.addEventListener("change", () => {
-            textBody.disabled = autoText.checked;
-        });
-        textBody.disabled = autoText.checked;
-    }
+            form?.requestSubmit();
+        }
+    });
+    window.addEventListener("beforeunload", (event) => {
+        if (!dirty) return;
+        event.preventDefault();
+        event.returnValue = "";
+    });
+    buildPreview();
 })();
 </script>
 {% endblock %}
