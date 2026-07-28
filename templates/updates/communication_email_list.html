@@ -7,15 +7,36 @@
 <div class="section-title communication-log-head">
     <div>
         <h1>Журнал писем</h1>
-        <p class="page-subtitle">Тестовая очередь и file-backend. Сохранение `.eml` не означает реальную отправку клиенту.</p>
+        <p class="page-subtitle">Очередь, SMTP-передача и события доставки. Статус «Передано SMTP» означает принятие письма backend, а не подтверждённую доставку адресату.</p>
     </div>
     <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
 </div>
 
-{% if mail_emergency_stop %}
-    <div class="alert error">Аварийная остановка почты включена. Новые письма не ставятся в очередь, worker не берёт задания.</div>
-{% elif not mail_sending_enabled %}
-    <div class="alert warning">Тестовая очередь выключена настройкой EMAIL_SENDING_ENABLED=false.</div>
+<div class="queue-dashboard">
+    <div class="queue-card">
+        <span class="muted">Worker</span>
+        <strong>{{ queue_summary.worker_label }}</strong>
+        <span class="badge {% if queue_summary.worker_mode == 'active' or queue_summary.worker_mode == 'ready' %}badge-green{% elif queue_summary.worker_mode == 'stopped' %}badge-red{% else %}badge-muted{% endif %}">{{ queue_summary.backend_mode }}</span>
+    </div>
+    <div class="queue-card">
+        <span class="muted">В очереди</span>
+        <strong>{{ queue_summary.queued_count }}</strong>
+        {% if queue_summary.oldest_queued %}<span class="muted">старейшее: {{ queue_summary.oldest_queued|date:"d.m.Y H:i" }}</span>{% endif %}
+    </div>
+    <div class="queue-card">
+        <span class="muted">Обрабатывается</span>
+        <strong>{{ queue_summary.sending_count }}</strong>
+        {% if queue_summary.last_attempt_at %}<span class="muted">активность: {{ queue_summary.last_attempt_at|date:"d.m.Y H:i" }}</span>{% endif %}
+    </div>
+    <div class="queue-card">
+        <span class="muted">Ошибки</span>
+        <strong>{{ queue_summary.temporary_failed_count }}</strong>
+        <span class="muted">неизвестно: {{ queue_summary.submission_unknown_count }}</span>
+    </div>
+</div>
+
+{% if queue_summary.worker_warning %}
+    <div class="alert {% if queue_summary.worker_mode == 'stopped' %}error{% else %}warning{% endif %}">{{ queue_summary.worker_warning }}</div>
 {% endif %}
 
 <div class="filter-chips communication-log-filters">
@@ -25,81 +46,123 @@
     {% endfor %}
 </div>
 
-<div class="table-scroll email-table-scroll" aria-label="Таблица писем">
-    <table class="data-table compact-table">
-        <thead>
-            <tr>
-                <th>Клиент</th>
-                <th>Адрес</th>
-                <th>Шаблон</th>
-                <th>Автор</th>
-                <th>SMTP</th>
-                <th>Доставка</th>
-                <th>Последнее событие</th>
-                <th>Время</th>
-                <th>Попыток</th>
-                <th>Backend</th>
-                <th>Ошибка</th>
-                <th>Действие</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for email in page.object_list %}
-                {% with latest=email.latest_attempt delivery=email.latest_delivery_event %}
-                    <tr>
-                        <td><a href="{% url 'distribution_detail' email.distribution.pk %}">{{ email.distribution.client_title|default:"Без названия" }}</a><br><span class="muted">{{ email.distribution.distr_no }}</span></td>
-                        <td>{{ email.masked_recipient_email }}</td>
-                        <td>{{ email.template_version.template.name|default:"-" }}</td>
-                        <td>{{ email.created_by.username|default:"-" }}</td>
-                        <td><span class="badge">{{ email.user_status_label }}</span></td>
-                        <td><span class="badge">{{ email.delivery_status_label }}</span>{% if email.delivery_requires_review %}<br><span class="muted">Требует проверки</span>{% endif %}{% if email.is_recipient_suppressed %}<br><span class="muted">Адрес заблокирован</span>{% endif %}</td>
-                        <td>{% if delivery %}{{ delivery.occurred_at|date:"d.m.Y H:i" }}{% else %}-{% endif %}</td>
-                        <td>{{ email.updated_at|date:"d.m.Y H:i" }}</td>
-                        <td>{{ email.send_attempts.count }}</td>
-                        <td>{% if latest %}{{ latest.backend }}{% else %}-{% endif %}</td>
-                        <td>{% if email.delivery_last_reason %}{{ email.delivery_last_reason }}{% elif email.last_error %}{{ email.last_error }}{% else %}-{% endif %}</td>
-                        <td>
-                            <div class="button-row">
-                                {% if email.status == "confirmed" and email.preparation_batch_id %}
-                                    <form method="post" action="{% url 'communication_queue_batch' email.preparation_batch_id %}">
-                                        {% csrf_token %}
-                                        <input type="hidden" name="email_ids" value="{{ email.pk }}">
-                                        <button class="button secondary compact" type="submit">В тестовую очередь</button>
-                                    </form>
+<form id="queue-bulk-form" method="post" action="{% url 'communication_queue_selected' %}" class="queue-bulk-form" data-confirm-queue="Будут поставлены в очередь выбранные подтверждённые письма. Продолжить?">
+    {% csrf_token %}
+    <div class="panel queue-action-panel">
+        <div>
+            <strong>Действия с текущей страницей</strong>
+            <p class="muted">
+                {% if page_queueable_count %}
+                    Доступно для выбора на этой странице: {{ page_queueable_count }}. Отметьте подтверждённые письма и поставьте их в очередь.
+                {% else %}
+                    На текущей странице нет писем в статусе «Подтверждено», поэтому выбирать и ставить в очередь нечего. Откройте фильтр «Подтверждено» или сначала подтвердите подготовленные письма.
+                {% endif %}
+                Worker начнёт отправку только если отправка включена и аварийная остановка снята.
+            </p>
+        </div>
+        <div class="button-row">
+            <label class="check-row compact {% if not page_queueable_count or not can_queue_emails %}is-disabled{% endif %}">
+                <input type="checkbox" data-email-page-check-all {% if not page_queueable_count or not can_queue_emails %}disabled{% endif %}>
+                Выбрать доступные{% if page_queueable_count %} · {{ page_queueable_count }}{% endif %}
+            </label>
+            {% if can_queue_emails %}
+                <button class="button primary" type="submit" {% if not page_queueable_count %}disabled title="На текущей странице нет подтверждённых писем для постановки в очередь"{% endif %}>Поставить в очередь</button>
+            {% else %}
+                <span class="badge badge-muted">Нет права постановки в очередь</span>
+            {% endif %}
+        </div>
+    </div>
+</form>
+
+    <div class="table-scroll email-table-scroll" aria-label="Таблица писем">
+        <table class="data-table compact-table">
+            <thead>
+                <tr>
+                    <th>Выбор</th>
+                    <th>Клиент</th>
+                    <th>Адрес</th>
+                    <th>Шаблон</th>
+                    <th>Автор</th>
+                    <th>SMTP</th>
+                    <th>Доставка</th>
+                    <th>Последнее событие</th>
+                    <th>Время</th>
+                    <th>Попыток</th>
+                    <th>Backend</th>
+                    <th>Ошибка</th>
+                    <th>Действие</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for email in page.object_list %}
+                    {% with latest=email.latest_attempt delivery=email.latest_delivery_event %}
+                        <tr>
+                            <td>
+                                {% if can_queue_emails and email.status == "confirmed" %}
+                                    <input type="checkbox" name="email_ids" value="{{ email.pk }}" form="queue-bulk-form" aria-label="Выбрать письмо {{ email.pk }} для постановки в очередь" data-email-queue-checkbox>
+                                {% else %}
+                                    <span class="muted" title="Выбор доступен только для писем в статусе «Подтверждено»">Недоступно</span>
                                 {% endif %}
-                                {% if email.status == "temporary_failed" %}
-                                    <form method="post" action="{% url 'communication_retry_email' email.pk %}">
-                                        {% csrf_token %}
-                                        <button class="button secondary compact" type="submit">Повторить</button>
-                                    </form>
-                                {% endif %}
-                                {% if email.status == "submission_unknown" %}
-                                    <form method="post" action="{% url 'communication_retry_email' email.pk %}" class="form-stack compact">
-                                        {% csrf_token %}
-                                        <label class="checkbox-line">
-                                            <input type="checkbox" name="acknowledge_unknown_risk" value="1" required>
-                                            <span>Подтверждаю риск дубля</span>
-                                        </label>
-                                        <button class="button warning compact" type="submit">Повторить вручную</button>
-                                    </form>
-                                {% endif %}
-                                {% if latest and latest.artifact_path and latest.backend == "file" %}
-                                    <a class="button secondary compact" href="{% url 'communication_download_attempt' latest.pk %}">.eml</a>
-                                {% endif %}
-                            </div>
-                        </td>
-                    </tr>
-                {% endwith %}
-            {% empty %}
-                <tr><td colspan="12">Писем пока нет.</td></tr>
-            {% endfor %}
-        </tbody>
-    </table>
-</div>
+                            </td>
+                            <td><a href="{% url 'distribution_detail' email.distribution.pk %}">{{ email.distribution.client_title|default:"Без названия" }}</a><br><span class="muted">{{ email.distribution.distr_no }}</span></td>
+                            <td>{{ email.masked_recipient_email }}</td>
+                            <td>{{ email.template_version.template.name|default:"-" }}</td>
+                            <td>{{ email.created_by.username|default:"-" }}</td>
+                            <td><span class="badge">{{ email.user_status_label }}</span></td>
+                            <td><span class="badge">{{ email.delivery_status_label }}</span>{% if email.delivery_requires_review %}<br><span class="muted">Требует проверки</span>{% endif %}{% if email.is_recipient_suppressed %}<br><span class="muted">Адрес заблокирован</span>{% endif %}</td>
+                            <td>{% if delivery %}{{ delivery.occurred_at|date:"d.m.Y H:i" }}{% else %}-{% endif %}</td>
+                            <td>{{ email.updated_at|date:"d.m.Y H:i" }}</td>
+                            <td>{{ email.send_attempts.count }}</td>
+                            <td>{% if latest %}{{ latest.backend }}{% else %}-{% endif %}</td>
+                            <td>{% if email.delivery_last_reason %}{{ email.delivery_last_reason }}{% elif email.last_error %}{{ email.last_error }}{% else %}-{% endif %}</td>
+                            <td>
+                                <div class="button-row">
+                                    {% if can_queue_emails and email.status == "confirmed" and email.preparation_batch_id %}
+                                        <form method="post" action="{% url 'communication_queue_batch' email.preparation_batch_id %}" data-confirm-queue="Поставить это письмо в очередь?">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="email_ids" value="{{ email.pk }}">
+                                            <button class="button secondary compact" type="submit">В очередь</button>
+                                        </form>
+                                    {% endif %}
+                                    {% if email.status == "queued" %}
+                                        <form method="post" action="{% url 'communication_cancel_email' email.pk %}" data-confirm-queue="Отменить письмо до обработки worker?">
+                                            {% csrf_token %}
+                                            <button class="button secondary compact" type="submit">Отменить</button>
+                                        </form>
+                                    {% endif %}
+                                    {% if can_retry_emails and email.status == "temporary_failed" %}
+                                        <form method="post" action="{% url 'communication_retry_email' email.pk %}">
+                                            {% csrf_token %}
+                                            <button class="button secondary compact" type="submit">Повторить</button>
+                                        </form>
+                                    {% endif %}
+                                    {% if can_retry_emails and email.status == "submission_unknown" %}
+                                        <form method="post" action="{% url 'communication_retry_email' email.pk %}" class="form-stack compact" data-confirm-queue="Результат прошлой отправки неизвестен. Повтор может создать дубль. Продолжить?">
+                                            {% csrf_token %}
+                                            <label class="checkbox-line">
+                                                <input type="checkbox" name="acknowledge_unknown_risk" value="1" required>
+                                                <span>Риск дубля</span>
+                                            </label>
+                                            <button class="button warning compact" type="submit">Повторить</button>
+                                        </form>
+                                    {% endif %}
+                                    {% if latest and latest.artifact_path and latest.backend == "file" %}
+                                        <a class="button secondary compact" href="{% url 'communication_download_attempt' latest.pk %}">.eml</a>
+                                    {% endif %}
+                                </div>
+                            </td>
+                        </tr>
+                    {% endwith %}
+                {% empty %}
+                    <tr><td colspan="13">Писем пока нет.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
 
 <div class="email-mobile-list">
     {% for email in page.object_list %}
-                {% with latest=email.latest_attempt delivery=email.latest_delivery_event %}
+        {% with latest=email.latest_attempt delivery=email.latest_delivery_event %}
             <article class="email-mobile-card">
                 <div class="email-mobile-head">
                     <div>
@@ -111,7 +174,7 @@
                 <dl class="definition-list compact">
                     <dt>Адрес</dt><dd>{{ email.masked_recipient_email }}</dd>
                     <dt>Доставка</dt><dd>{{ email.delivery_status_label }}{% if email.delivery_requires_review %}; требует проверки{% endif %}{% if email.is_recipient_suppressed %}; адрес заблокирован{% endif %}</dd>
-                    <dt>Последнее событие</dt><dd>{% if delivery %}{{ delivery.occurred_at|date:"d.m.Y H:i" }}{% else %}-{% endif %}</dd>
+                    <dt>Событие</dt><dd>{% if delivery %}{{ delivery.occurred_at|date:"d.m.Y H:i" }}{% else %}-{% endif %}</dd>
                     <dt>Шаблон</dt><dd>{{ email.template_version.template.name|default:"-" }}</dd>
                     <dt>Время</dt><dd>{{ email.updated_at|date:"d.m.Y H:i" }}</dd>
                     <dt>Попытки</dt><dd>{{ email.send_attempts.count }}</dd>
@@ -119,27 +182,33 @@
                     <dt>Проблема</dt><dd>{% if email.delivery_last_reason %}{{ email.delivery_last_reason }}{% elif email.last_error %}{{ email.last_error }}{% else %}-{% endif %}</dd>
                 </dl>
                 <div class="button-row">
-                    {% if email.status == "confirmed" and email.preparation_batch_id %}
-                        <form method="post" action="{% url 'communication_queue_batch' email.preparation_batch_id %}">
+                    {% if can_queue_emails and email.status == "confirmed" and email.preparation_batch_id %}
+                        <form method="post" action="{% url 'communication_queue_batch' email.preparation_batch_id %}" data-confirm-queue="Поставить это письмо в очередь?">
                             {% csrf_token %}
                             <input type="hidden" name="email_ids" value="{{ email.pk }}">
-                            <button class="button secondary compact" type="submit">В тестовую очередь</button>
+                            <button class="button secondary compact" type="submit">В очередь</button>
                         </form>
                     {% endif %}
-                    {% if email.status == "temporary_failed" %}
+                    {% if email.status == "queued" %}
+                        <form method="post" action="{% url 'communication_cancel_email' email.pk %}" data-confirm-queue="Отменить письмо до обработки worker?">
+                            {% csrf_token %}
+                            <button class="button secondary compact" type="submit">Отменить</button>
+                        </form>
+                    {% endif %}
+                    {% if can_retry_emails and email.status == "temporary_failed" %}
                         <form method="post" action="{% url 'communication_retry_email' email.pk %}">
                             {% csrf_token %}
                             <button class="button secondary compact" type="submit">Повторить</button>
                         </form>
                     {% endif %}
-                    {% if email.status == "submission_unknown" %}
-                        <form method="post" action="{% url 'communication_retry_email' email.pk %}" class="form-stack compact">
+                    {% if can_retry_emails and email.status == "submission_unknown" %}
+                        <form method="post" action="{% url 'communication_retry_email' email.pk %}" class="form-stack compact" data-confirm-queue="Результат прошлой отправки неизвестен. Повтор может создать дубль. Продолжить?">
                             {% csrf_token %}
                             <label class="checkbox-line">
                                 <input type="checkbox" name="acknowledge_unknown_risk" value="1" required>
-                                <span>Подтверждаю риск дубля</span>
+                                <span>Риск дубля</span>
                             </label>
-                            <button class="button warning compact" type="submit">Повторить вручную</button>
+                            <button class="button warning compact" type="submit">Повторить</button>
                         </form>
                     {% endif %}
                     {% if latest and latest.artifact_path and latest.backend == "file" %}
@@ -160,4 +229,28 @@
         {% if page.has_next %}<a href="?page={{ page.next_page_number }}{% if status %}&status={{ status }}{% endif %}">Вперёд</a>{% endif %}
     </div>
 {% endif %}
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const checkAll = document.querySelector("[data-email-page-check-all]");
+    const boxes = Array.from(document.querySelectorAll("[data-email-queue-checkbox]"));
+    if (checkAll) {
+        checkAll.addEventListener("change", () => {
+            boxes.forEach((box) => { box.checked = checkAll.checked; });
+        });
+    }
+    document.querySelectorAll("[data-confirm-queue]").forEach((form) => {
+        form.addEventListener("submit", (event) => {
+            if (form.id === "queue-bulk-form" && !document.querySelector("[data-email-queue-checkbox]:checked")) {
+                event.preventDefault();
+                window.alert("Выберите хотя бы одно подтверждённое письмо.");
+                return;
+            }
+            if (!window.confirm(form.dataset.confirmQueue)) {
+                event.preventDefault();
+            }
+        });
+    });
+});
+</script>
 {% endblock %}

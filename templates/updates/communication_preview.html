@@ -3,13 +3,6 @@
 {% block title %}Предпросмотр писем{% endblock %}
 
 {% block content %}
-{% if not can_queue_emails %}
-<style>
-    button[formaction="{% url 'communication_queue_batch' batch.pk %}"] {
-        display: none;
-    }
-</style>
-{% endif %}
 <div class="section-title">
     <div>
         <h1>Предпросмотр писем</h1>
@@ -103,9 +96,22 @@
     {% if total_emails %}
         <div class="form-actions sticky-actions">
             <button class="button primary" type="submit">Подтвердить выбранные письма</button>
-            <button class="button secondary" type="submit" formaction="{% url 'communication_queue_batch' batch.pk %}">Поставить в тестовую очередь</button>
-            <span class="muted">Очередь test/file не является реальной отправкой и не меняет клиентскую отметку «Предупреждён».</span>
+            {% if can_queue_emails %}
+                <button class="button secondary" type="submit" formaction="{% url 'communication_queue_batch' batch.pk %}" data-confirm-queue="Поставить подтверждённые письма в очередь?">Поставить в очередь</button>
+            {% endif %}
+            <span class="muted">Постановка в очередь не равна доставке. Worker начнёт обработку только если отправка включена и аварийная остановка снята.</span>
         </div>
     {% endif %}
 </form>
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll("[data-confirm-queue]").forEach((button) => {
+        button.addEventListener("click", (event) => {
+            if (!window.confirm(button.dataset.confirmQueue)) {
+                event.preventDefault();
+            }
+        });
+    });
+});
+</script>
 {% endblock %}

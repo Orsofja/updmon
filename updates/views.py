@@ -15,7 +15,7 @@ from django.conf import settings
 from django.core.paginator import Paginator
 from django.core.exceptions import PermissionDenied, TooManyFilesSent, ValidationError
 from django.db import models, transaction
-from django.db.models import Count
+from django.db.models import Count, Max, Min
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -41,7 +41,7 @@ from .email_preparation import (
     sanitize_html,
     validate_template_variables,
 )
-from .email_queue import MailQueueError, queue_confirmed_emails, retry_email, validate_safe_mail_configuration
+from .email_queue import MailQueueError, queue_confirmed_emails, retry_email
 from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, EmailTemplateDraftForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdateDigestDraftForm, UpdatePackageUploadForm, XmlImportForm
 from .importers import import_xml_content
 from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateDigestVersion, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
@@ -1632,8 +1632,14 @@ def communication_cancel_email(request, pk):
     ensure_user_can_prepare_email(request.user)
     email = get_object_or_404(OutgoingEmail.objects.select_related("distribution", "preparation_batch"), pk=pk)
     ensure_user_can_access_email(request.user, email)
-    if email.status in {OutgoingEmail.Status.DELIVERED, OutgoingEmail.Status.SUBMITTED}:
-        return HttpResponseBadRequest("Нельзя отменить письмо после передачи SMTP.")
+    if email.status not in {
+        OutgoingEmail.Status.DRAFT,
+        OutgoingEmail.Status.PREVIEWED,
+        OutgoingEmail.Status.CONFIRMED,
+        OutgoingEmail.Status.QUEUED,
+        OutgoingEmail.Status.TEMPORARY_FAILED,
+    }:
+        return HttpResponseBadRequest("Нельзя отменить письмо после начала обработки worker.")
     if email.status != OutgoingEmail.Status.CANCELLED:
         email.transition_to(OutgoingEmail.Status.CANCELLED, actor=request.user)
     log_user_action(
@@ -1650,7 +1656,10 @@ def communication_cancel_email(request, pk):
 @login_required
 @require_POST
 def communication_queue_batch(request, batch_id):
+    if not (request.user.is_superuser or request.user.has_perm("updates.queue_test_email")):
+        raise PermissionDenied("Нет права на постановку писем в очередь.")
     batch = get_object_or_404(EmailPreparationBatch, pk=batch_id)
+    ensure_user_can_access_batch(request.user, batch)
     selected_ids = [int(value) for value in request.POST.getlist("email_ids") if str(value).isdigit()]
     if not selected_ids:
         selected_ids = list(batch.emails.filter(status=OutgoingEmail.Status.CONFIRMED).values_list("id", flat=True))
@@ -1672,6 +1681,32 @@ def communication_queue_batch(request, batch_id):
     return redirect("communication_preview_batch", batch_id=batch.pk)
 
 
+@login_required
+@require_POST
+def communication_queue_selected(request):
+    if not (request.user.is_superuser or request.user.has_perm("updates.queue_test_email")):
+        raise PermissionDenied("Нет права на постановку писем в очередь.")
+    selected_ids = [int(value) for value in request.POST.getlist("email_ids") if str(value).isdigit()]
+    if not selected_ids:
+        messages.error(request, "Выберите подтверждённые письма для постановки в очередь.")
+        return redirect("communication_email_list")
+    allowed_ids = list(communication_email_queryset_for_user(request.user).filter(pk__in=selected_ids).values_list("id", flat=True))
+    try:
+        queued = queue_confirmed_emails(allowed_ids, actor=request.user)
+    except (MailQueueError, ValidationError, PermissionDenied) as exc:
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.EMAIL_FAILED,
+            title="Постановка выбранных писем в очередь заблокирована",
+            description=str(exc),
+            metadata={"email_ids": allowed_ids},
+        )
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, f"Поставлено в очередь: {queued}. Worker обработает письма только при включённой отправке и выключенной аварийной остановке.")
+    return redirect("communication_email_list")
+
+
 def communication_email_queryset_for_user(user):
     queryset = OutgoingEmail.objects.select_related(
         "distribution",
@@ -1688,15 +1723,55 @@ def communication_email_queryset_for_user(user):
     return queryset.filter(distribution__curator_code=curator.code)
 
 
+def communication_queue_summary(queryset):
+    status_counts = dict(queryset.values_list("status").annotate(total=Count("id")))
+    oldest_queued = queryset.filter(status=OutgoingEmail.Status.QUEUED).aggregate(value=Min("queued_at"))["value"]
+    last_attempt_at = EmailSendAttempt.objects.filter(email__in=queryset).aggregate(value=Max("updated_at"))["value"]
+    queued_count = status_counts.get(OutgoingEmail.Status.QUEUED, 0)
+    sending_count = status_counts.get(OutgoingEmail.Status.SENDING, 0)
+    worker_mode = "ready"
+    worker_label = "Готов к обработке"
+    worker_warning = ""
+    if getattr(settings, "MAIL_EMERGENCY_STOP", False):
+        worker_mode = "stopped"
+        worker_label = "Аварийная остановка"
+        worker_warning = "Письма можно подготовить, но worker не возьмёт очередь до снятия аварийной остановки."
+    elif not getattr(settings, "EMAIL_SENDING_ENABLED", False):
+        worker_mode = "disabled"
+        worker_label = "Отправка выключена"
+        worker_warning = "Письма можно поставить в очередь, но отправка не начнётся до включения EMAIL_SENDING_ENABLED."
+    elif queued_count or sending_count:
+        worker_mode = "active"
+        worker_label = "Worker обрабатывает очередь"
+    return {
+        "status_counts": status_counts,
+        "queued_count": queued_count,
+        "sending_count": sending_count,
+        "temporary_failed_count": status_counts.get(OutgoingEmail.Status.TEMPORARY_FAILED, 0),
+        "submission_unknown_count": status_counts.get(OutgoingEmail.Status.SUBMISSION_UNKNOWN, 0),
+        "confirmed_count": status_counts.get(OutgoingEmail.Status.CONFIRMED, 0),
+        "oldest_queued": oldest_queued,
+        "last_attempt_at": last_attempt_at,
+        "worker_mode": worker_mode,
+        "worker_label": worker_label,
+        "worker_warning": worker_warning,
+        "sending_enabled": getattr(settings, "EMAIL_SENDING_ENABLED", False),
+        "emergency_stop": getattr(settings, "MAIL_EMERGENCY_STOP", False),
+        "backend_mode": getattr(settings, "EMAIL_BACKEND_MODE", ""),
+    }
+
+
 @login_required
 def communication_email_list(request):
     status = request.GET.get("status", "")
     queryset = communication_email_queryset_for_user(request.user)
-    status_counts = dict(queryset.values_list("status").annotate(total=Count("id")))
+    queue_summary = communication_queue_summary(queryset)
+    status_counts = queue_summary["status_counts"]
     if status:
         queryset = queryset.filter(status=status)
     paginator = Paginator(queryset.order_by("-updated_at", "-id"), 50)
     page = paginator.get_page(request.GET.get("page"))
+    page_queueable_count = sum(1 for email in page.object_list if email.status == OutgoingEmail.Status.CONFIRMED)
     status_choices = []
     for value, label in OutgoingEmail.Status.choices:
         if value == OutgoingEmail.Status.SUBMITTED:
@@ -1710,6 +1785,10 @@ def communication_email_list(request):
             "status": status,
             "status_counts": status_counts,
             "status_choices": status_choices,
+            "queue_summary": queue_summary,
+            "page_queueable_count": page_queueable_count,
+            "can_queue_emails": request.user.is_superuser or request.user.has_perm("updates.queue_test_email"),
+            "can_retry_emails": request.user.is_superuser or request.user.has_perm("updates.retry_test_email"),
             "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
             "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
             "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,

@@ -2088,6 +2088,81 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertFalse(settings.EMAIL_SENDING_ENABLED)
         self.assertNotEqual(settings.EMAIL_BACKEND_MODE, "smtp")
 
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_queue_batch_view_requires_queue_permission(self):
+        email = self.make_confirmed()
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(reverse("communication_queue_batch", args=[email.preparation_batch_id]))
+
+        self.assertEqual(response.status_code, 403)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_queue_selected_view_queues_only_accessible_confirmed_email(self):
+        permission = Permission.objects.get(codename="queue_test_email")
+        self.curator_user.user_permissions.add(permission)
+        own_email = self.make_confirmed()
+        other_batch = EmailPreparationBatch.objects.create(created_by=self.admin_user)
+        other_email = create_email_draft(
+            distribution=self.other,
+            recipient_email="other@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.admin_user,
+            preparation_batch=other_batch,
+        )
+        other_email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin_user)
+        other_email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin_user)
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(reverse("communication_queue_selected"), {"email_ids": [own_email.pk, other_email.pk]})
+
+        self.assertEqual(response.status_code, 302)
+        own_email.refresh_from_db()
+        other_email.refresh_from_db()
+        self.assertEqual(own_email.status, OutgoingEmail.Status.QUEUED)
+        self.assertEqual(other_email.status, OutgoingEmail.Status.CONFIRMED)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_queued_email_can_be_cancelled_before_worker_claim(self):
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(reverse("communication_cancel_email", args=[email.pk]))
+
+        self.assertEqual(response.status_code, 302)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CANCELLED)
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="smtp", MAIL_EMERGENCY_STOP=True)
+    def test_email_list_shows_queue_dashboard_and_disabled_worker_state(self):
+        self.make_confirmed()
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_email_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "queue-dashboard")
+        self.assertContains(response, "Аварийная остановка")
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_email_list_explains_when_current_page_has_no_queueable_emails(self):
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+        self.curator_user.user_permissions.add(Permission.objects.get(codename="queue_test_email"))
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_email_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "На текущей странице нет писем в статусе")
+        self.assertContains(response, "Недоступно")
+        self.assertContains(response, "disabled")
+
     @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=True, MAIL_WORKER_POLL_SECONDS=0)
     def test_persistent_mail_worker_starts_idle_when_sending_is_disabled(self):
         email = self.make_confirmed()
