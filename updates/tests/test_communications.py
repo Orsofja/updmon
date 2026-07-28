@@ -1,4 +1,5 @@
 import tempfile
+from io import StringIO
 from html import escape
 import hashlib
 import json
@@ -15,6 +16,8 @@ from email.parser import BytesParser
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.conf import settings
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
@@ -2084,6 +2087,23 @@ class CommunicationQueueTests(CommunicationPreparationTests):
     def test_default_email_sending_settings_are_safe(self):
         self.assertFalse(settings.EMAIL_SENDING_ENABLED)
         self.assertNotEqual(settings.EMAIL_BACKEND_MODE, "smtp")
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=True, MAIL_WORKER_POLL_SECONDS=0)
+    def test_persistent_mail_worker_starts_idle_when_sending_is_disabled(self):
+        email = self.make_confirmed()
+        out = StringIO()
+
+        call_command("process_mail_queue", "--max-idle-cycles=1", stdout=out)
+
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
+        self.assertIn("Mail worker started.", out.getvalue())
+        self.assertIn("Mail worker stopped.", out.getvalue())
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=False)
+    def test_process_mail_queue_once_still_requires_enabled_sending(self):
+        with self.assertRaises(CommandError):
+            call_command("process_mail_queue", "--once", stdout=StringIO())
 
     @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
     def test_confirmed_email_can_be_queued_once(self):
