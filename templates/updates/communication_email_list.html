@@ -7,14 +7,14 @@
 <div class="section-title communication-log-head">
     <div>
         <h1>Журнал писем</h1>
-        <p class="page-subtitle">Очередь, SMTP-передача и события доставки. Статус «Передано SMTP» означает принятие письма backend, а не подтверждённую доставку адресату.</p>
+        <p class="page-subtitle">Подготовка к отправке, SMTP-передача и события доставки. Статус «Передано SMTP» означает принятие письма backend, а не подтверждённую доставку адресату.</p>
     </div>
     <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
 </div>
 
 <div class="queue-dashboard">
     <div class="queue-card">
-        <span class="muted">Worker</span>
+        <span class="muted">Состояние отправки</span>
         <strong>{{ queue_summary.worker_label }}</strong>
         <span class="badge {% if queue_summary.worker_mode == 'active' or queue_summary.worker_mode == 'ready' %}badge-green{% elif queue_summary.worker_mode == 'stopped' %}badge-red{% else %}badge-muted{% endif %}">{{ queue_summary.backend_mode }}</span>
     </div>
@@ -46,18 +46,18 @@
     {% endfor %}
 </div>
 
-<form id="queue-bulk-form" method="post" action="{% url 'communication_queue_selected' %}" class="queue-bulk-form" data-confirm-queue="Будут поставлены в очередь выбранные подтверждённые письма. Продолжить?">
+<form id="queue-bulk-form" method="post" action="{% url 'communication_queue_selected' %}" class="queue-bulk-form" data-confirm-queue="Выбранные подтверждённые письма будут поставлены на отправку. Это не подтверждает доставку: сначала система передаст письмо SMTP-сервису, а доставку позже подтвердит событие Brevo. Продолжить?">
     {% csrf_token %}
     <div class="panel queue-action-panel">
         <div>
-            <strong>Действия с текущей страницей</strong>
+            <strong>Поставить подтверждённые письма на отправку</strong>
             <p class="muted">
                 {% if page_queueable_count %}
-                    Доступно для выбора на этой странице: {{ page_queueable_count }}. Отметьте подтверждённые письма и поставьте их в очередь.
+                    Доступно для выбора на этой странице: {{ page_queueable_count }}. Отметьте нужные письма и поставьте их на отправку.
                 {% else %}
-                    На текущей странице нет писем в статусе «Подтверждено», поэтому выбирать и ставить в очередь нечего. Откройте фильтр «Подтверждено» или сначала подтвердите подготовленные письма.
+                    На текущей странице нет писем в статусе «Подтверждено», поэтому выбирать и ставить на отправку нечего. Откройте фильтр «Подтверждено» или сначала подтвердите подготовленные письма.
                 {% endif %}
-                Worker начнёт отправку только если отправка включена и аварийная остановка снята.
+                Отправка начнётся только если она включена и аварийная остановка снята.
             </p>
         </div>
         <div class="button-row">
@@ -65,10 +65,11 @@
                 <input type="checkbox" data-email-page-check-all {% if not page_queueable_count or not can_queue_emails %}disabled{% endif %}>
                 Выбрать доступные{% if page_queueable_count %} · {{ page_queueable_count }}{% endif %}
             </label>
+            <span class="queue-selected-count" data-email-selected-count>Выбрано: 0</span>
             {% if can_queue_emails %}
-                <button class="button primary" type="submit" {% if not page_queueable_count %}disabled title="На текущей странице нет подтверждённых писем для постановки в очередь"{% endif %}>Поставить в очередь</button>
+                <button class="button primary" type="submit" data-email-queue-submit {% if not page_queueable_count %}disabled title="На текущей странице нет подтверждённых писем для постановки на отправку"{% endif %}>Поставить на отправку</button>
             {% else %}
-                <span class="badge badge-muted">Нет права постановки в очередь</span>
+                <span class="badge badge-muted">Нет права постановки на отправку</span>
             {% endif %}
         </div>
     </div>
@@ -99,7 +100,7 @@
                         <tr>
                             <td>
                                 {% if can_queue_emails and email.status == "confirmed" %}
-                                    <input type="checkbox" name="email_ids" value="{{ email.pk }}" form="queue-bulk-form" aria-label="Выбрать письмо {{ email.pk }} для постановки в очередь" data-email-queue-checkbox>
+                                    <input type="checkbox" name="email_ids" value="{{ email.pk }}" form="queue-bulk-form" aria-label="Выбрать письмо {{ email.pk }} для постановки на отправку" data-email-queue-checkbox>
                                 {% else %}
                                     <span class="muted" title="Выбор доступен только для писем в статусе «Подтверждено»">Недоступно</span>
                                 {% endif %}
@@ -118,14 +119,14 @@
                             <td>
                                 <div class="button-row">
                                     {% if can_queue_emails and email.status == "confirmed" and email.preparation_batch_id %}
-                                        <form method="post" action="{% url 'communication_queue_batch' email.preparation_batch_id %}" data-confirm-queue="Поставить это письмо в очередь?">
+                                        <form method="post" action="{% url 'communication_queue_selected' %}" data-confirm-queue="Поставить это письмо на отправку? Это не подтверждает доставку адресату.">
                                             {% csrf_token %}
                                             <input type="hidden" name="email_ids" value="{{ email.pk }}">
-                                            <button class="button secondary compact" type="submit">В очередь</button>
+                                            <button class="button secondary compact" type="submit">На отправку</button>
                                         </form>
                                     {% endif %}
                                     {% if email.status == "queued" %}
-                                        <form method="post" action="{% url 'communication_cancel_email' email.pk %}" data-confirm-queue="Отменить письмо до обработки worker?">
+                                        <form method="post" action="{% url 'communication_cancel_email' email.pk %}" data-confirm-queue="Отменить письмо до начала отправки?">
                                             {% csrf_token %}
                                             <button class="button secondary compact" type="submit">Отменить</button>
                                         </form>
@@ -183,14 +184,14 @@
                 </dl>
                 <div class="button-row">
                     {% if can_queue_emails and email.status == "confirmed" and email.preparation_batch_id %}
-                        <form method="post" action="{% url 'communication_queue_batch' email.preparation_batch_id %}" data-confirm-queue="Поставить это письмо в очередь?">
+                        <form method="post" action="{% url 'communication_queue_selected' %}" data-confirm-queue="Поставить это письмо на отправку? Это не подтверждает доставку адресату.">
                             {% csrf_token %}
                             <input type="hidden" name="email_ids" value="{{ email.pk }}">
-                            <button class="button secondary compact" type="submit">В очередь</button>
+                            <button class="button secondary compact" type="submit">На отправку</button>
                         </form>
                     {% endif %}
                     {% if email.status == "queued" %}
-                        <form method="post" action="{% url 'communication_cancel_email' email.pk %}" data-confirm-queue="Отменить письмо до обработки worker?">
+                        <form method="post" action="{% url 'communication_cancel_email' email.pk %}" data-confirm-queue="Отменить письмо до начала отправки?">
                             {% csrf_token %}
                             <button class="button secondary compact" type="submit">Отменить</button>
                         </form>
@@ -234,11 +235,25 @@
 document.addEventListener("DOMContentLoaded", () => {
     const checkAll = document.querySelector("[data-email-page-check-all]");
     const boxes = Array.from(document.querySelectorAll("[data-email-queue-checkbox]"));
+    const selectedCount = document.querySelector("[data-email-selected-count]");
+    const queueSubmit = document.querySelector("[data-email-queue-submit]");
+    const updateSelectionState = () => {
+        const checkedCount = boxes.filter((box) => box.checked).length;
+        if (selectedCount) selectedCount.textContent = `Выбрано: ${checkedCount}`;
+        if (queueSubmit && boxes.length) queueSubmit.disabled = checkedCount === 0;
+        if (checkAll) {
+            checkAll.checked = boxes.length > 0 && checkedCount === boxes.length;
+            checkAll.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+        }
+    };
     if (checkAll) {
         checkAll.addEventListener("change", () => {
             boxes.forEach((box) => { box.checked = checkAll.checked; });
+            updateSelectionState();
         });
     }
+    boxes.forEach((box) => box.addEventListener("change", updateSelectionState));
+    updateSelectionState();
     document.querySelectorAll("[data-confirm-queue]").forEach((form) => {
         form.addEventListener("submit", (event) => {
             if (form.id === "queue-bulk-form" && !document.querySelector("[data-email-queue-checkbox]:checked")) {

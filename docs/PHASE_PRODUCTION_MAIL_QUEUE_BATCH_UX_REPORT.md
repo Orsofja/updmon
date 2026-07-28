@@ -38,12 +38,24 @@ The change is UI and view-context only. It does not:
 - The UI avoids internal worker terminology for curators and managers, while the underlying queue still uses the existing server-side validation and `mail_worker` safeguards.
 - The page remains usable on narrow screens through the existing table scroll and responsive workflow grid.
 
+## Follow-up: Email Log Sending Actions
+
+The closing UI pass also aligned the email log with the same user-facing flow:
+
+- single-row and bulk actions now use the same email-log path;
+- row actions no longer send the user back to the batch page;
+- queue/sending copy uses "put for sending" wording instead of making the action look like confirmed delivery;
+- emergency stop errors say that new emails are not put for sending;
+- the email log avoids visible `Worker` wording in curator-facing labels;
+- the bulk action shows a selected-count hint and keeps the submit button disabled until at least one email is selected.
+
 ## Verification
 
 - `python manage.py check`: OK.
 - `python manage.py makemigrations --check --dry-run`: no changes detected.
 - production Compose config validation with `--no-interpolate`: OK.
-- targeted communication queue/UI tests: 85 tests OK.
-- full test suite: 352 tests OK.
+- targeted communication queue/UI tests: 77 tests OK for `CommunicationQueueTests` after the email-log follow-up.
+- targeted communication queue/UI tests: 85 tests OK before the email-log follow-up.
+- full test suite: 355 tests OK.
 - `git diff --check`: OK.
 - diff scan: no secrets, `.env`, real addresses, message IDs, local artifacts, dumps or exported files added. The only ZIP-related match is the safe template field name `zip_filename`.

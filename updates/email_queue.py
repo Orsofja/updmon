@@ -61,7 +61,7 @@ def validate_safe_mail_configuration(*, require_enabled: bool = True) -> str:
     if mode not in SAFE_BACKENDS:
         raise MailQueueError(f"Mail backend '{mode or 'empty'}' is not allowed. Allowed: file, locmem or smtp.")
     if getattr(settings, "MAIL_EMERGENCY_STOP", False):
-        raise MailQueueError("Аварийная остановка почты включена. Новые письма в очередь не ставятся.")
+        raise MailQueueError("Аварийная остановка почты включена. Новые письма не ставятся на отправку.")
     if require_enabled and not getattr(settings, "EMAIL_SENDING_ENABLED", False):
         raise MailQueueError("Тестовая очередь выключена настройкой EMAIL_SENDING_ENABLED=false.")
     if mode == "file" and not getattr(settings, "MAIL_FILE_OUTBOX_DIR", ""):

@@ -1706,7 +1706,7 @@ def communication_queue_batch(request, batch_id):
         )
         messages.error(request, str(exc))
     else:
-        messages.success(request, f"Поставлено в тестовую очередь: {queued}. Это не реальная отправка клиенту.")
+        messages.success(request, f"Поставлено на отправку: {queued}. Это не подтверждает доставку клиенту.")
     return redirect("communication_preview_batch", batch_id=batch.pk)
 
 
@@ -1714,10 +1714,10 @@ def communication_queue_batch(request, batch_id):
 @require_POST
 def communication_queue_selected(request):
     if not (request.user.is_superuser or request.user.has_perm("updates.queue_test_email")):
-        raise PermissionDenied("Нет права на постановку писем в очередь.")
+        raise PermissionDenied("Нет права поставить письма на отправку.")
     selected_ids = [int(value) for value in request.POST.getlist("email_ids") if str(value).isdigit()]
     if not selected_ids:
-        messages.error(request, "Выберите подтверждённые письма для постановки в очередь.")
+        messages.error(request, "Выберите подтверждённые письма для постановки на отправку.")
         return redirect("communication_email_list")
     allowed_ids = list(communication_email_queryset_for_user(request.user).filter(pk__in=selected_ids).values_list("id", flat=True))
     try:
@@ -1726,13 +1726,13 @@ def communication_queue_selected(request):
         log_user_action(
             actor=request.user,
             action_type=UserActionLog.ActionType.EMAIL_FAILED,
-            title="Постановка выбранных писем в очередь заблокирована",
+            title="Постановка выбранных писем на отправку заблокирована",
             description=str(exc),
             metadata={"email_ids": allowed_ids},
         )
         messages.error(request, str(exc))
     else:
-        messages.success(request, f"Поставлено в очередь: {queued}. Worker обработает письма только при включённой отправке и выключенной аварийной остановке.")
+        messages.success(request, f"Поставлено на отправку: {queued}. Обработка начнётся только при включённой отправке и выключенной аварийной остановке.")
     return redirect("communication_email_list")
 
 
@@ -1759,19 +1759,19 @@ def communication_queue_summary(queryset):
     queued_count = status_counts.get(OutgoingEmail.Status.QUEUED, 0)
     sending_count = status_counts.get(OutgoingEmail.Status.SENDING, 0)
     worker_mode = "ready"
-    worker_label = "Готов к обработке"
+    worker_label = "Готова к отправке"
     worker_warning = ""
     if getattr(settings, "MAIL_EMERGENCY_STOP", False):
         worker_mode = "stopped"
         worker_label = "Аварийная остановка"
-        worker_warning = "Письма можно подготовить, но worker не возьмёт очередь до снятия аварийной остановки."
+        worker_warning = "Письма можно подготовить, но отправка не начнётся до снятия аварийной остановки."
     elif not getattr(settings, "EMAIL_SENDING_ENABLED", False):
         worker_mode = "disabled"
         worker_label = "Отправка выключена"
         worker_warning = "Письма можно поставить в очередь, но отправка не начнётся до включения EMAIL_SENDING_ENABLED."
     elif queued_count or sending_count:
         worker_mode = "active"
-        worker_label = "Worker обрабатывает очередь"
+        worker_label = "Идёт отправка"
     return {
         "status_counts": status_counts,
         "queued_count": queued_count,
