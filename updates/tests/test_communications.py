@@ -1979,7 +1979,7 @@ class UpdateDigestManagementUITests(TestCase):
         self.assertContains(preview, "July overview")
         self.assertContains(preview, "Июль 2026")
         self.assertContains(preview, f"v{active_version.version_number}")
-        self.assertContains(preview, "письмо подготовлено и ещё не отправлено")
+        self.assertContains(preview, "Постановка на отправку не равна доставке")
 
     def test_new_digest_version_does_not_replace_already_prepared_email(self):
         old_version = self.digest.create_version(created_by=self.manager)
@@ -2082,6 +2082,64 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.curator_user)
         email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.curator_user)
         return email
+
+    def test_preview_batch_shows_guided_workflow_for_prepared_email(self):
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        email = self.make_draft(batch=batch)
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.PREVIEWED)
+        self.assertContains(response, "Подготовка писем #")
+        self.assertContains(response, "Путь подготовки писем")
+        self.assertContains(response, "Следующий шаг:")
+        self.assertContains(response, "Подтвердить проверенные письма")
+        self.assertContains(response, "Действие по текущей подготовке")
+        self.assertContains(response, "Письма в подготовке")
+        self.assertEqual(response.context["batch_summary"]["previewed_count"], 1)
+        self.assertEqual(response.context["batch_summary"]["confirmable_count"], 1)
+
+    def test_preview_batch_uses_single_sample_for_multiple_uniform_emails(self):
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        first = self.make_draft(batch=batch)
+        second = create_email_draft(
+            distribution=self.own,
+            recipient_email="second@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.curator_user,
+            preparation_batch=batch,
+        )
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Образец письма", count=1)
+        self.assertContains(response, '<iframe class="email-preview-frame"', count=1)
+        self.assertContains(response, f'name="fingerprint_{first.pk}"')
+        self.assertContains(response, f'name="fingerprint_{second.pk}"')
+        self.assertTrue(response.context["batch_summary"]["is_uniform"])
+
+    def test_preview_batch_after_confirmation_shows_queue_selection_path(self):
+        self.curator_user.user_permissions.add(Permission.objects.get(codename="queue_test_email"))
+        email = self.make_confirmed()
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_preview_batch", args=[email.preparation_batch_id]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Выбрать подтверждённые · 1")
+        self.assertContains(response, "data-batch-email-checkbox")
+        self.assertContains(response, "Нет писем в статусе предпросмотра")
+        self.assertContains(response, "Поставить на отправку")
+        self.assertContains(response, "последний интерфейсный шаг перед автоматической обработкой")
+        self.assertEqual(response.context["batch_summary"]["confirmed_count"], 1)
+        self.assertEqual(response.context["batch_summary"]["queueable_count"], 1)
 
     @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="file")
     def test_default_email_sending_settings_are_safe(self):

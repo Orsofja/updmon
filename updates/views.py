@@ -1519,6 +1519,34 @@ def communication_preview_batch(request, batch_id):
                 metadata={"email_id": email.pk, "batch_id": batch.pk},
             )
     emails = list(batch.emails.select_related("distribution", "channel", "template_version__template", "digest_version__digest", "package").order_by("distribution__client_title", "recipient_email"))
+    status_counts = defaultdict(int)
+    for email in emails:
+        status_counts[email.status] += 1
+    active_emails = [email for email in emails if email.status != OutgoingEmail.Status.CANCELLED]
+    distinct_template_versions = {email.template_version_id for email in active_emails if email.template_version_id}
+    distinct_digest_versions = {email.digest_version_id for email in active_emails if email.digest_version_id}
+    distinct_packages = {email.package_id for email in active_emails if email.package_id}
+    batch_summary = {
+        "draft_count": status_counts[OutgoingEmail.Status.DRAFT],
+        "previewed_count": status_counts[OutgoingEmail.Status.PREVIEWED],
+        "confirmed_count": status_counts[OutgoingEmail.Status.CONFIRMED],
+        "queued_count": status_counts[OutgoingEmail.Status.QUEUED],
+        "sending_count": status_counts[OutgoingEmail.Status.SENDING],
+        "submitted_count": status_counts[OutgoingEmail.Status.SUBMITTED],
+        "delivered_count": status_counts[OutgoingEmail.Status.DELIVERED],
+        "temporary_failed_count": status_counts[OutgoingEmail.Status.TEMPORARY_FAILED],
+        "permanent_failed_count": status_counts[OutgoingEmail.Status.PERMANENT_FAILED],
+        "cancelled_count": status_counts[OutgoingEmail.Status.CANCELLED],
+        "queueable_count": status_counts[OutgoingEmail.Status.CONFIRMED],
+        "confirmable_count": status_counts[OutgoingEmail.Status.PREVIEWED],
+        "active_count": len(active_emails),
+        "recipient_count": len({email.recipient_email for email in active_emails}),
+        "attachment_count": sum(1 for email in active_emails if email.package_id),
+        "template_version_count": len(distinct_template_versions),
+        "digest_version_count": len(distinct_digest_versions),
+        "package_count": len(distinct_packages),
+        "is_uniform": len(distinct_template_versions) <= 1 and len(distinct_digest_versions) <= 1 and len(distinct_packages) <= 1,
+    }
     return render(
         request,
         "updates/communication_preview.html",
@@ -1526,6 +1554,7 @@ def communication_preview_batch(request, batch_id):
             "batch": batch,
             "emails": [{"email": email, "fingerprint": preview_fingerprint(email)} for email in emails],
             "total_emails": len(emails),
+            "batch_summary": batch_summary,
             "can_queue_emails": request.user.is_superuser or request.user.has_perm("updates.queue_test_email"),
             "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
             "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,

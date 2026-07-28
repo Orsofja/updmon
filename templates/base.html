@@ -467,6 +467,27 @@
         .queue-action-panel .check-row { margin: 0; white-space: nowrap; }
         .queue-action-panel .is-disabled { color: var(--muted); }
         .queue-action-panel button:disabled { cursor: not-allowed; opacity: .55; }
+        button:disabled, .button[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+        .mail-workflow { display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: var(--space-3); margin-bottom: var(--space-4); }
+        .mail-workflow-step { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; align-items: center; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); }
+        .mail-workflow-step span { grid-row: span 2; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--surface-soft); color: var(--muted); font-weight: 700; }
+        .mail-workflow-step strong, .mail-workflow-step small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .mail-workflow-step small { color: var(--muted); }
+        .mail-workflow-step.is-active { border-color: rgba(29,78,216,.42); background: #EFF6FF; }
+        .mail-workflow-step.is-active span { background: var(--primary); color: #fff; }
+        .mail-workflow-step.is-done span { background: var(--green-bg); color: var(--green); }
+        .batch-next-step { margin-top: var(--space-3); padding: var(--space-3); border: 1px solid rgba(29,78,216,.24); border-radius: var(--radius-md); background: #EFF6FF; color: #102A56; }
+        .batch-next-step strong { color: #0F3D91; }
+        .batch-action-panel { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); border-color: rgba(29,78,216,.22); }
+        .batch-action-panel p { margin: 4px 0 0; }
+        .batch-action-panel > div:first-child { min-width: 0; }
+        .batch-action-panel > .button-row { flex: 0 0 auto; }
+        .batch-review-panel { margin-top: var(--space-4); }
+        .email-sample-panel { display: grid; gap: var(--space-3); }
+        .email-sample-panel h3 { margin-bottom: 0; }
+        .email-sample-panel .grid { gap: var(--space-4); }
+        .email-sample-panel .plain-preview { max-height: 160px; overflow: auto; }
+        .email-sample-panel .email-preview-frame { min-height: 220px; max-height: 360px; }
         .editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--space-4); align-items: start; }
         .editor-toolbar { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2); border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--surface-soft); }
         .editor-toolbar button { min-height: 34px; padding: 4px 9px; font-weight: 400; background: #fff; color: var(--text); border: 1px solid var(--border); }
@@ -764,6 +785,9 @@
             .queue-action-panel { align-items: stretch; flex-direction: column; }
             .queue-action-panel > .button-row { align-items: flex-start; flex-direction: column; justify-content: flex-end; row-gap: var(--space-2); }
             .queue-action-panel > .button-row .check-row { margin-bottom: var(--space-2); }
+            .batch-action-panel { align-items: stretch; flex-direction: column; }
+            .batch-action-panel > .button-row { align-items: stretch; flex-direction: column; }
+            .mail-workflow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
         @media (max-width: 640px) {
             main { padding: var(--space-4); }
@@ -775,6 +799,7 @@
             .communication-log-head { margin-bottom: var(--space-3); }
             .communication-log-filters { margin: var(--space-3) 0; }
             .queue-dashboard { grid-template-columns: 1fr 1fr; }
+            .mail-workflow { grid-template-columns: 1fr; }
             .queue-action-panel { align-items: stretch; flex-direction: column; }
             .queue-action-panel .button-row { align-items: stretch; }
             .queue-action-panel .check-row { width: max-content; max-width: 100%; }
