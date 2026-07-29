@@ -1,114 +1,208 @@
 {% extends "base.html" %}
 
-{% block title %}Подготовка письма{% endblock %}
+{% block title %}Подготовка писем{% endblock %}
 
 {% block content %}
-<div class="section-title">
-    <div>
-        <h1>Подготовка письма</h1>
-        <p>Выберите адреса, шаблон, канал и готовый опубликованный обзор. Письма будут только подготовлены и показаны в предпросмотре.</p>
-    </div>
-</div>
-
-<div class="panel">
-    <h2>Выбранные клиенты</h2>
-    {% if inaccessible_count %}
-        <div class="message warning">Часть выбранных записей недоступна вашему пользователю и исключена: {{ inaccessible_count }}.</div>
-    {% endif %}
-    <div class="table-shell">
-        <table class="compact-table">
-            <tr>
-                <th>Клиент</th>
-                <th>Distr no.</th>
-                <th>Найденные адреса</th>
-                <th>Исключено</th>
-                <th>Рекомендация</th>
-            </tr>
-            {% for row in address_rows %}
-                <tr>
-                    <td class="client-cell">{{ row.distribution.client_title|default:"Без названия" }}</td>
-                    <td>{{ row.distribution.distr_no|default:"-" }}</td>
-                    <td>
-                        {% for item in row.valid %}
-                            <div class="nowrap">{{ item.address }}</div>
-                        {% empty %}
-                            <span class="muted">Корректных адресов нет</span>
-                        {% endfor %}
-                    </td>
-                    <td>
-                        {% for item in row.invalid %}
-                            <span class="status-badge gray">{{ item }}</span>
-                        {% empty %}
-                            <span class="muted">-</span>
-                        {% endfor %}
-                    </td>
-                    <td>{{ row.recommendation_reason }}</td>
-                </tr>
-            {% endfor %}
-        </table>
-    </div>
-</div>
-
-<form method="post" class="panel communication-prepare-form">
+<form method="post" class="mail-stage-page communication-prepare-form">
     {% csrf_token %}
     <input type="hidden" name="prepare_action" value="create">
     {{ form.prepare_token }}
     {{ form.distributions }}
 
+    <div class="mail-stage-header">
+        <div>
+            <h1>Подготовка писем</h1>
+            <p>Выберите адресатов и единые параметры будущих писем.</p>
+        </div>
+        <div class="mail-stage-steps" aria-label="Путь подготовки писем">
+            <span class="mail-stage-step is-active"><b>1</b> Подготовка</span>
+            <span class="mail-stage-step"><b>2</b> Проверка</span>
+            <span class="mail-stage-step"><b>3</b> Подтверждение</span>
+            <span class="mail-stage-step"><b>4</b> Отправка</span>
+        </div>
+    </div>
+
+    {% if inaccessible_count %}
+        <div class="message warning">Часть выбранных записей недоступна вашему пользователю и исключена: {{ inaccessible_count }}.</div>
+    {% endif %}
     {% if form.non_field_errors %}
         <div class="message error">{{ form.non_field_errors }}</div>
     {% endif %}
 
-    <div class="form-two-column">
-        <div class="form-column">
-            <h2>Адреса</h2>
-            <p class="field-help">Один выбранный адрес создаст одно персональное письмо.</p>
+    <div class="mail-prepare-grid">
+        <section class="panel mail-stage-card mail-recipients-card">
+            <div class="mail-card-head">
+                <div>
+                    <h2>Получатели</h2>
+                    <p class="muted">Один отмеченный адрес создаёт одно персональное письмо.</p>
+                </div>
+                <label class="check-row compact mail-select-all">
+                    <input type="checkbox" data-prepare-check-all checked>
+                    Выбрать все · <span data-prepare-total-count>{{ email_choices_count }}</span>
+                </label>
+            </div>
+
+            <div class="prepare-metrics" aria-label="Сводка получателей">
+                <div class="prepare-metric">
+                    <strong>{{ distributions|length }}</strong>
+                    <span>клиент</span>
+                </div>
+                <div class="prepare-metric">
+                    <strong>{{ email_choices_count }}</strong>
+                    <span>корректных адреса</span>
+                </div>
+                <div class="prepare-metric">
+                    <strong>{{ invalid_fragments|length }}</strong>
+                    <span>исключено</span>
+                </div>
+            </div>
+
             {{ form.selected_emails.errors }}
-            <div class="choice-list">
-                {{ form.selected_emails }}
+            <div class="table-shell prepare-address-table-shell">
+                <table class="compact-table prepare-address-table">
+                    <thead>
+                        <tr>
+                            <th>Выбор</th>
+                            <th>Клиент / Distr. no.</th>
+                            <th>Адрес</th>
+                            <th>Исключено</th>
+                            <th>Рекомендация</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in address_rows %}
+                            {% for item in row.valid %}
+                                <tr>
+                                    <td data-label="Выбор">
+                                        <input
+                                            type="checkbox"
+                                            name="{{ form.selected_emails.html_name }}"
+                                            value="{{ item.token }}"
+                                            {% if item.token in selected_email_tokens %}checked{% endif %}
+                                            data-prepare-email-checkbox
+                                            aria-label="Выбрать {{ item.address }}"
+                                        >
+                                    </td>
+                                    <td class="client-cell" data-label="Клиент / Distr. no.">
+                                        {{ row.distribution.client_title|default:"Без названия" }}<br>
+                                        <span class="muted">{{ row.distribution.distr_no|default:"-" }}</span>
+                                    </td>
+                                    <td class="contact-cell" data-label="Адрес">{{ item.address }}</td>
+                                    <td data-label="Исключено">
+                                        {% for invalid in row.invalid %}
+                                            <span class="status-badge gray">{{ invalid }}</span>
+                                        {% empty %}
+                                            <span class="muted">-</span>
+                                        {% endfor %}
+                                    </td>
+                                    <td data-label="Рекомендация">{{ row.recommendation_reason|default:"-" }}</td>
+                                </tr>
+                            {% empty %}
+                                <tr>
+                                    <td data-label="Выбор"><span class="muted">-</span></td>
+                                    <td class="client-cell" data-label="Клиент / Distr. no.">
+                                        {{ row.distribution.client_title|default:"Без названия" }}<br>
+                                        <span class="muted">{{ row.distribution.distr_no|default:"-" }}</span>
+                                    </td>
+                                    <td data-label="Адрес"><span class="muted">Корректных адресов нет</span></td>
+                                    <td data-label="Исключено">
+                                        {% for invalid in row.invalid %}
+                                            <span class="status-badge gray">{{ invalid }}</span>
+                                        {% empty %}
+                                            <span class="muted">-</span>
+                                        {% endfor %}
+                                    </td>
+                                    <td data-label="Рекомендация">{{ row.recommendation_reason|default:"-" }}</td>
+                                </tr>
+                            {% endfor %}
+                        {% endfor %}
+                    </tbody>
+                </table>
             </div>
-        </div>
-        <div class="form-column">
-            <h2>Настройки письма</h2>
-            <div class="field-group">
-                <label for="{{ form.template.id_for_label }}">{{ form.template.label }}</label>
-                {{ form.template }}
-                {{ form.template.errors }}
+        </section>
+
+        <section class="panel mail-stage-card mail-params-card">
+            <div class="mail-card-head">
+                <div>
+                    <h2>Параметры письма</h2>
+                    <p class="muted">Эти настройки применятся ко всем выбранным адресатам.</p>
+                </div>
             </div>
-            <div class="field-group">
-                <label for="{{ form.channel.id_for_label }}">{{ form.channel.label }}</label>
-                {{ form.channel }}
-                {{ form.channel.errors }}
+
+            <div class="prepare-params-grid">
+                <div class="field-group prepare-field-full">
+                    <label for="{{ form.template.id_for_label }}">{{ form.template.label }}</label>
+                    {{ form.template }}
+                    {{ form.template.errors }}
+                </div>
+                <div class="field-group">
+                    <label for="{{ form.channel.id_for_label }}">{{ form.channel.label }}</label>
+                    {{ form.channel }}
+                    {{ form.channel.errors }}
+                </div>
+                <div class="field-group">
+                    <label for="{{ form.digest.id_for_label }}">{{ form.digest.label }}</label>
+                    {{ form.digest }}
+                    <p class="field-help">Доступны только обзоры со статусом «Готов к использованию» и опубликованной версией.</p>
+                    {{ form.digest.errors }}
+                </div>
+                <div class="field-group">
+                    <label for="{{ form.package.id_for_label }}">{{ form.package.label }}</label>
+                    {{ form.package }}
+                    {{ form.package.errors }}
+                </div>
+                <div class="field-group prepare-field-full">
+                    <label for="{{ form.manual_update_reason.id_for_label }}">{{ form.manual_update_reason.label }}</label>
+                    {{ form.manual_update_reason }}
+                    <p class="field-help">Нужно только если файловый шаблон выбран раньше 90 дней. Активный комплект можно приложить как ZIP к тестовому письму.</p>
+                    {{ form.manual_update_reason.errors }}
+                </div>
             </div>
-            <div class="field-group">
-                <label for="{{ form.digest.id_for_label }}">{{ form.digest.label }}</label>
-                {{ form.digest }}
-                <p class="field-help">Доступны только обзоры со статусом «Готов к использованию» и опубликованной версией.</p>
-                {{ form.digest.errors }}
-            </div>
-            <div class="field-group">
-                <label for="{{ form.package.id_for_label }}">{{ form.package.label }}</label>
-                {{ form.package }}
-                {{ form.package.errors }}
-            </div>
-            <div class="field-group">
-                <label for="{{ form.manual_update_reason.id_for_label }}">{{ form.manual_update_reason.label }}</label>
-                {{ form.manual_update_reason }}
-                <p class="field-help">Нужно только если файловый шаблон выбран раньше 90 дней. Активный комплект можно приложить как ZIP к тестовому письму.</p>
-                {{ form.manual_update_reason.errors }}
-            </div>
-        </div>
+
+            <dl class="definition-list compact prepare-sender-list">
+                <dt>From</dt><dd>{{ from_name }} &lt;{{ from_email }}&gt;</dd>
+                <dt>Reply-To</dt><dd>{{ reply_to }}</dd>
+            </dl>
+        </section>
     </div>
 
-    <div class="panel-subtle sender-settings">
-        <strong>Служебные параметры отправителя</strong>
-        <div>From: {{ from_name }} &lt;{{ from_email }}&gt;</div>
-        <div>Reply-To: {{ reply_to }}</div>
-    </div>
-
-    <div class="form-actions action-row">
-        <button class="button primary" type="submit">Подготовить предпросмотр</button>
-        <a class="button secondary" href="{% url 'distribution_list' %}">Отмена</a>
+    <div class="mail-bottom-actionbar">
+        <div class="mail-action-summary">
+            <span class="mail-action-icon" aria-hidden="true">✉</span>
+            <div>
+                <strong>Готово к предпросмотру: <span data-prepare-selected-count>{{ selected_email_tokens|length }}</span> письма</strong>
+                <p>Письма будут только подготовлены, отправка не начнётся.</p>
+            </div>
+        </div>
+        <div class="button-row">
+            <a class="button secondary" href="{% url 'distribution_list' %}">Отмена</a>
+            <button class="button primary" type="submit">Подготовить и проверить</button>
+        </div>
     </div>
 </form>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const checkAll = document.querySelector("[data-prepare-check-all]");
+    const boxes = Array.from(document.querySelectorAll("[data-prepare-email-checkbox]"));
+    const counter = document.querySelector("[data-prepare-selected-count]");
+    const updateCounter = () => {
+        if (counter) {
+            counter.textContent = boxes.filter((box) => box.checked).length;
+        }
+        if (checkAll) {
+            checkAll.checked = boxes.length > 0 && boxes.every((box) => box.checked);
+            checkAll.indeterminate = boxes.some((box) => box.checked) && !checkAll.checked;
+        }
+    };
+    if (checkAll) {
+        checkAll.addEventListener("change", () => {
+            boxes.forEach((box) => { box.checked = checkAll.checked; });
+            updateCounter();
+        });
+    }
+    boxes.forEach((box) => box.addEventListener("change", updateCounter));
+    updateCounter();
+});
+</script>
 {% endblock %}

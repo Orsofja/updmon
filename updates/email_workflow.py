@@ -5,15 +5,16 @@ from django.core.exceptions import ValidationError
 
 ALLOWED_EMAIL_STATUS_TRANSITIONS = {
     "draft": {"previewed", "cancelled", "suppressed"},
-    "previewed": {"draft", "confirmed", "cancelled", "suppressed"},
-    "confirmed": {"draft", "queued", "cancelled", "suppressed"},
-    "queued": {"sending", "cancelled", "suppressed"},
+    "previewed": {"draft", "confirmed", "held", "cancelled", "suppressed"},
+    "confirmed": {"draft", "queued", "held", "cancelled", "suppressed"},
+    "queued": {"sending", "held", "cancelled", "suppressed"},
     "sending": {"submitted", "temporary_failed", "permanent_failed", "submission_unknown"},
     "submitted": {"delivered", "temporary_failed", "permanent_failed"},
-    "submission_unknown": {"queued"},
-    "temporary_failed": {"queued", "permanent_failed", "cancelled"},
+    "submission_unknown": {"queued", "held"},
+    "temporary_failed": {"queued", "held", "permanent_failed", "cancelled"},
     "permanent_failed": set(),
     "delivered": set(),
+    "held": {"previewed", "confirmed", "cancelled"},
     "cancelled": set(),
     "suppressed": set(),
 }

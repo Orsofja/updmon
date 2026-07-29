@@ -63,7 +63,7 @@ def validate_safe_mail_configuration(*, require_enabled: bool = True) -> str:
     if getattr(settings, "MAIL_EMERGENCY_STOP", False):
         raise MailQueueError("Аварийная остановка почты включена. Новые письма не ставятся на отправку.")
     if require_enabled and not getattr(settings, "EMAIL_SENDING_ENABLED", False):
-        raise MailQueueError("Тестовая очередь выключена настройкой EMAIL_SENDING_ENABLED=false.")
+        raise MailQueueError("Отправка выключена настройкой EMAIL_SENDING_ENABLED=false.")
     if mode == "file" and not getattr(settings, "MAIL_FILE_OUTBOX_DIR", ""):
         raise MailQueueError("Для file backend задайте приватный MAIL_FILE_OUTBOX_DIR.")
     if mode == "smtp":

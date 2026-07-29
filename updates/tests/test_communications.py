@@ -673,6 +673,34 @@ class CommunicationPreparationTests(TestCase):
         self.assertIsNotNone(email.confirmed_at)
         self.assertIsNone(email.queued_at)
 
+    def test_confirm_selected_previewed_emails_keeps_unselected_in_preview(self):
+        self.client.login(username="inna", password="password")
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        selected = self.make_draft(batch=batch, recipient_email="client@example.com")
+        unselected = self.make_draft(batch=batch, recipient_email="second@example.com")
+        preview = self.client.get(reverse("communication_preview_batch", args=[batch.pk]))
+        self.assertEqual(preview.status_code, 200)
+        selected.refresh_from_db()
+        unselected.refresh_from_db()
+
+        from updates.email_preparation import preview_fingerprint
+
+        response = self.client.post(
+            reverse("communication_confirm_batch", args=[batch.pk]),
+            {
+                "confirm_email_ids": [str(selected.pk)],
+                f"fingerprint_{selected.pk}": preview_fingerprint(selected),
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        selected.refresh_from_db()
+        unselected.refresh_from_db()
+        self.assertEqual(selected.status, OutgoingEmail.Status.CONFIRMED)
+        self.assertEqual(unselected.status, OutgoingEmail.Status.PREVIEWED)
+        self.assertIsNone(selected.queued_at)
+        self.assertIsNone(unselected.confirmed_at)
+
     def test_editing_previewed_email_requires_new_preview_before_confirmation(self):
         self.client.login(username="inna", password="password")
         batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
@@ -1241,12 +1269,12 @@ class CommunicationPreparationTests(TestCase):
             )
         return package, zip_path
 
-    def make_draft(self, *, batch):
+    def make_draft(self, *, batch, recipient_email="client@example.com"):
         from updates.email_preparation import create_email_draft
 
         return create_email_draft(
             distribution=self.own,
-            recipient_email="client@example.com",
+            recipient_email=recipient_email,
             template_version=self.template_version,
             digest_version=self.digest_version,
             channel=self.channel,
@@ -2076,9 +2104,17 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         email_queue.SMTP_CLIENT_FACTORY = None
         super().tearDown()
 
-    def make_confirmed(self):
-        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
-        email = self.make_draft(batch=batch)
+    def make_confirmed(self, *, batch=None, distribution=None, recipient_email="client@example.com"):
+        batch = batch or EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        email = create_email_draft(
+            distribution=distribution or self.own,
+            recipient_email=recipient_email,
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.curator_user,
+            preparation_batch=batch,
+        )
         email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.curator_user)
         email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.curator_user)
         return email
@@ -2096,7 +2132,7 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertContains(response, "Подготовка писем #")
         self.assertContains(response, "Путь подготовки писем")
         self.assertContains(response, "Следующий шаг:")
-        self.assertContains(response, "Подтвердить проверенные письма")
+        self.assertContains(response, "Подтвердить выбранные письма")
         self.assertContains(response, "Действие по текущей подготовке")
         self.assertContains(response, "Письма в подготовке")
         self.assertEqual(response.context["batch_summary"]["previewed_count"], 1)
@@ -2140,6 +2176,82 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertContains(response, "последний интерфейсный шаг перед автоматической обработкой")
         self.assertEqual(response.context["batch_summary"]["confirmed_count"], 1)
         self.assertEqual(response.context["batch_summary"]["queueable_count"], 1)
+
+    def test_preview_batch_links_to_filtered_email_log(self):
+        email = self.make_confirmed()
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_preview_batch", args=[email.preparation_batch_id]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, f'{reverse("communication_email_list")}?batch={email.preparation_batch_id}')
+        self.assertContains(response, "Статус отправки")
+
+    def test_email_log_filters_by_batch_and_preserves_status_filter(self):
+        first_batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        second_batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        first_email = self.make_confirmed(batch=first_batch, recipient_email="first@example.com")
+        second_email = self.make_confirmed(batch=second_batch, recipient_email="second@example.com")
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_email_list"), {"batch": first_batch.pk})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["selected_batch"], first_batch)
+        self.assertContains(response, f"Статус отправки подготовки #{first_batch.pk}")
+        self.assertContains(response, "К подготовке #")
+        self.assertContains(response, "Общий журнал")
+        self.assertContains(response, first_email.masked_recipient_email)
+        self.assertNotContains(response, second_email.masked_recipient_email)
+        self.assertContains(response, f"?batch={first_batch.pk}&status=confirmed")
+
+    def test_batch_email_status_page_shows_user_friendly_flow_summary(self):
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        confirmed = self.make_confirmed(batch=batch, recipient_email="first@example.com")
+        delivered = self.make_confirmed(batch=batch, recipient_email="second@example.com")
+        delivered.transition_to(OutgoingEmail.Status.QUEUED, actor=self.curator_user)
+        delivered.transition_to(OutgoingEmail.Status.SENDING)
+        delivered.transition_to(OutgoingEmail.Status.SUBMITTED)
+        delivered.delivery_status = OutgoingEmail.DeliveryStatus.DELIVERED
+        delivered.save(update_fields=["delivery_status", "updated_at"])
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_email_list"), {"batch": batch.pk})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Путь подготовки и отправки писем")
+        self.assertContains(response, "Следующий шаг")
+        self.assertContains(response, "Поставить подтверждённые письма на отправку")
+        self.assertContains(response, "«Передано SMTP» означает, что сервис принял письмо")
+        self.assertContains(response, "Доставлено")
+        self.assertEqual(response.context["queue_summary"]["total_count"], 2)
+        self.assertEqual(response.context["queue_summary"]["confirmed_count"], 1)
+        self.assertEqual(response.context["queue_summary"]["submitted_count"], 1)
+        self.assertEqual(response.context["queue_summary"]["delivered_count"], 1)
+        self.assertContains(response, confirmed.masked_recipient_email)
+        self.assertContains(response, delivered.masked_recipient_email)
+
+    def test_email_log_batch_filter_does_not_expose_other_curator_batch(self):
+        other_batch = EmailPreparationBatch.objects.create(created_by=self.admin_user)
+        other_email = create_email_draft(
+            distribution=self.other,
+            recipient_email="other@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.admin_user,
+            preparation_batch=other_batch,
+        )
+        other_email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin_user)
+        other_email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin_user)
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_email_list"), {"batch": other_batch.pk})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context["selected_batch"])
+        self.assertContains(response, "Подготовка писем не найдена или недоступна.")
+        self.assertNotContains(response, other_email.masked_recipient_email)
 
     @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="file")
     def test_default_email_sending_settings_are_safe(self):
@@ -2226,6 +2338,121 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertEqual(response.status_code, 302)
         email.refresh_from_db()
         self.assertEqual(email.status, OutgoingEmail.Status.CANCELLED)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_confirmed_email_can_be_held_cancelled_and_resumed_from_log(self):
+        email = self.make_confirmed()
+        self.client.login(username="inna", password="password")
+        next_url = f"{reverse('communication_email_list')}?batch={email.preparation_batch_id}&status=confirmed"
+
+        response = self.client.get(next_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Отложить")
+        self.assertContains(response, "Отменить")
+
+        response = self.client.post(reverse("communication_hold_email", args=[email.pk]), {"next": next_url})
+
+        self.assertRedirects(response, next_url, fetch_redirect_response=False)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.HELD)
+        self.assertEqual(email.held_from_status, OutgoingEmail.Status.CONFIRMED)
+        self.assertIsNotNone(email.held_at)
+        self.assertEqual(email.held_by, self.curator_user)
+        self.assertTrue(UserActionLog.objects.filter(action_type=UserActionLog.ActionType.EMAIL_HELD, metadata__email_id=email.pk).exists())
+
+        response = self.client.get(f"{reverse('communication_email_list')}?batch={email.preparation_batch_id}&status=held")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Возобновить")
+        self.assertContains(response, "Отменить")
+
+        response = self.client.post(reverse("communication_resume_email", args=[email.pk]), {"next": next_url})
+
+        self.assertRedirects(response, next_url, fetch_redirect_response=False)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
+        self.assertEqual(email.held_from_status, "")
+        self.assertIsNone(email.held_at)
+        self.assertIsNone(email.held_by)
+        self.assertTrue(UserActionLog.objects.filter(action_type=UserActionLog.ActionType.EMAIL_RESUMED, metadata__email_id=email.pk).exists())
+
+        response = self.client.post(reverse("communication_cancel_email", args=[email.pk]), {"next": next_url})
+
+        self.assertRedirects(response, next_url, fetch_redirect_response=False)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CANCELLED)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_held_queued_email_resumes_to_confirmed_not_auto_queue(self):
+        email = self.make_confirmed()
+        queue_confirmed_emails([email.pk], actor=self.curator_user)
+        self.client.login(username="inna", password="password")
+
+        self.client.post(reverse("communication_hold_email", args=[email.pk]))
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.HELD)
+        self.assertEqual(email.held_from_status, OutgoingEmail.Status.QUEUED)
+        self.assertIsNone(email.queued_at)
+        self.assertEqual(process_mail_queue_once(worker_id="held-worker", limit=1), 0)
+
+        self.client.post(reverse("communication_resume_email", args=[email.pk]))
+
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
+        self.assertIsNone(email.queued_at)
+        self.assertEqual(process_mail_queue_once(worker_id="held-worker", limit=1), 0)
+        self.assertEqual(email.send_attempts.count(), 0)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="file", MAIL_EMERGENCY_STOP=False, MAIL_RETRY_DELAY_SECONDS=0)
+    def test_held_temporary_failure_is_not_requeued_by_due_retry(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bad_path = Path(temp_dir) / "not-a-directory"
+            bad_path.write_text("occupied", encoding="utf-8")
+            email = self.make_confirmed()
+            with override_settings(MAIL_FILE_OUTBOX_DIR=str(bad_path)):
+                queue_confirmed_emails([email.pk], actor=self.curator_user)
+                process_mail_queue_once(worker_id="file-worker", limit=1)
+
+            email.refresh_from_db()
+            first_attempt = email.send_attempts.get()
+            self.assertEqual(email.status, OutgoingEmail.Status.TEMPORARY_FAILED)
+            self.assertTrue(first_attempt.can_retry)
+
+            self.client.login(username="inna", password="password")
+            self.client.post(reverse("communication_hold_email", args=[email.pk]))
+
+            email.refresh_from_db()
+            first_attempt.refresh_from_db()
+            self.assertEqual(email.status, OutgoingEmail.Status.HELD)
+            self.assertEqual(email.held_from_status, OutgoingEmail.Status.TEMPORARY_FAILED)
+            self.assertFalse(first_attempt.can_retry)
+            self.assertIsNone(first_attempt.next_retry_at)
+            with override_settings(MAIL_FILE_OUTBOX_DIR=str(Path(temp_dir) / "outbox")):
+                self.assertEqual(process_mail_queue_once(worker_id="file-worker", limit=1), 0)
+            self.assertEqual(email.send_attempts.count(), 1)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_curator_cannot_hold_foreign_portfolio_email_by_direct_url(self):
+        batch = EmailPreparationBatch.objects.create(created_by=self.admin_user)
+        email = create_email_draft(
+            distribution=self.other,
+            recipient_email="other@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.admin_user,
+            preparation_batch=batch,
+        )
+        email.transition_to(OutgoingEmail.Status.PREVIEWED, actor=self.admin_user)
+        email.transition_to(OutgoingEmail.Status.CONFIRMED, actor=self.admin_user)
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(reverse("communication_hold_email", args=[email.pk]))
+
+        self.assertEqual(response.status_code, 404)
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
 
     @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="smtp", MAIL_EMERGENCY_STOP=True)
     def test_email_list_shows_queue_dashboard_and_disabled_worker_state(self):

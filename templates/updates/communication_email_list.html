@@ -1,16 +1,89 @@
 {% extends "base.html" %}
 {% load sort_links %}
 
-{% block title %}Журнал писем{% endblock %}
+{% block title %}{% if selected_batch %}Статус отправки подготовки #{{ selected_batch.pk }}{% else %}Журнал писем{% endif %}{% endblock %}
 
 {% block content %}
 <div class="section-title communication-log-head">
     <div>
-        <h1>Журнал писем</h1>
-        <p class="page-subtitle">Подготовка к отправке, SMTP-передача и события доставки. Статус «Передано SMTP» означает принятие письма backend, а не подтверждённую доставку адресату.</p>
+        <h1>{% if selected_batch %}Статус отправки подготовки #{{ selected_batch.pk }}{% else %}Журнал писем{% endif %}</h1>
+        {% if selected_batch %}
+            <p class="page-subtitle">Здесь видно, что уже подтверждено, поставлено на отправку, принято SMTP-сервисом и доставлено по webhook-событиям.</p>
+        {% else %}
+            <p class="page-subtitle">Подготовка к отправке, SMTP-передача и события доставки. Статус «Передано SMTP» означает принятие письма backend, а не подтверждённую доставку адресату.</p>
+        {% endif %}
     </div>
-    <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
+    <div class="button-row">
+        {% if selected_batch %}
+            <a class="button secondary" href="{% url 'communication_preview_batch' selected_batch.pk %}">К подготовке #{{ selected_batch.pk }}</a>
+            <a class="button secondary" href="{% url 'communication_email_list' %}">Общий журнал</a>
+        {% endif %}
+        <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
+    </div>
 </div>
+
+{% if batch_filter_error %}
+    <div class="alert warning">{{ batch_filter_error }}</div>
+{% endif %}
+
+{% if selected_batch %}
+    <div class="mail-stage-page batch-status-page">
+        <div class="mail-stage-steps batch-status-steps" aria-label="Путь подготовки и отправки писем">
+            <span class="mail-stage-step is-done"><b>1</b> Подготовка</span>
+            <span class="mail-stage-step {% if queue_summary.previewed_count %}is-active{% elif queue_summary.confirmed_count or queue_summary.queued_count or queue_summary.sending_count or queue_summary.submitted_count or queue_summary.delivered_count %}is-done{% endif %}"><b>2</b> Проверка <small>{{ queue_summary.previewed_count }} к подтверждению</small></span>
+            <span class="mail-stage-step {% if queue_summary.confirmed_count %}is-active{% elif queue_summary.queued_count or queue_summary.sending_count or queue_summary.submitted_count or queue_summary.delivered_count %}is-done{% endif %}"><b>3</b> Подтверждение <small>{{ queue_summary.confirmed_count }} готово</small></span>
+            <span class="mail-stage-step {% if queue_summary.queued_count or queue_summary.sending_count or queue_summary.submitted_count or queue_summary.delivery_pending_count %}is-active{% elif queue_summary.delivered_count %}is-done{% endif %}"><b>4</b> Отправка <small>{{ queue_summary.queued_count|add:queue_summary.sending_count }} на отправке</small></span>
+        </div>
+
+        <section class="panel batch-status-hero">
+            <div>
+                <span class="muted">Следующий шаг</span>
+                <h2>{{ queue_summary.next_step_label }}</h2>
+                <p>{{ queue_summary.next_step_detail }}</p>
+                {% if queue_summary.worker_warning %}
+                    <p class="{% if queue_summary.worker_mode == 'stopped' %}text-danger{% else %}muted{% endif %}">{{ queue_summary.worker_warning }}</p>
+                {% endif %}
+            </div>
+            <div class="batch-status-note">
+                <strong>Важно</strong>
+                <p>«Передано SMTP» означает, что сервис принял письмо. «Доставлено» появляется только после события доставки.</p>
+            </div>
+        </section>
+
+        <div class="batch-status-grid">
+            <div class="queue-card">
+                <span class="muted">Всего писем</span>
+                <strong>{{ queue_summary.total_count }}</strong>
+                <span class="muted">подготовка #{{ selected_batch.pk }}</span>
+            </div>
+            <div class="queue-card">
+                <span class="muted">Подтверждено</span>
+                <strong>{{ queue_summary.confirmed_count }}</strong>
+                <span class="muted">можно поставить на отправку</span>
+            </div>
+            <div class="queue-card">
+                <span class="muted">На отправке</span>
+                <strong>{{ queue_summary.queued_count|add:queue_summary.sending_count }}</strong>
+                <span class="muted">ожидает или обрабатывается</span>
+            </div>
+            <div class="queue-card">
+                <span class="muted">Передано SMTP</span>
+                <strong>{{ queue_summary.submitted_count }}</strong>
+                <span class="muted">ещё не равно доставке</span>
+            </div>
+            <div class="queue-card">
+                <span class="muted">Доставлено</span>
+                <strong>{{ queue_summary.delivered_count }}</strong>
+                <span class="muted">подтверждено событием</span>
+            </div>
+            <div class="queue-card">
+                <span class="muted">Требует внимания</span>
+                <strong>{{ queue_summary.failed_count }}</strong>
+                <span class="muted">ошибки, неизвестный результат, проверка</span>
+            </div>
+        </div>
+    </div>
+{% endif %}
 
 <div class="queue-dashboard">
     <div class="queue-card">
@@ -39,25 +112,26 @@
     <div class="alert {% if queue_summary.worker_mode == 'stopped' %}error{% else %}warning{% endif %}">{{ queue_summary.worker_warning }}</div>
 {% endif %}
 
-<div class="filter-chips communication-log-filters">
-    <a class="chip {% if not status %}active{% endif %}" href="{% url 'communication_email_list' %}">Все</a>
+<div class="filter-chips communication-log-filters" aria-label="{% if selected_batch %}Фильтры писем этой подготовки{% else %}Фильтры журнала писем{% endif %}">
+    <a class="chip {% if not status %}active{% endif %}" href="{% url 'communication_email_list' %}{% if selected_batch %}?batch={{ selected_batch.pk }}{% endif %}">Все</a>
     {% for value,label in status_choices %}
-        <a class="chip {% if status == value %}active{% endif %}" href="{% url 'communication_email_list' %}?status={{ value }}">{{ label }} · {{ status_counts|get_item:value|default:0 }}</a>
+        <a class="chip {% if status == value %}active{% endif %}" href="{% url 'communication_email_list' %}?{% if selected_batch %}batch={{ selected_batch.pk }}&{% endif %}status={{ value }}">{{ label }} · {{ status_counts|get_item:value|default:0 }}</a>
     {% endfor %}
 </div>
 
 <form id="queue-bulk-form" method="post" action="{% url 'communication_queue_selected' %}" class="queue-bulk-form" data-confirm-queue="Выбранные подтверждённые письма будут поставлены на отправку. Это не подтверждает доставку: сначала система передаст письмо SMTP-сервису, а доставку позже подтвердит событие Brevo. Продолжить?">
     {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
     <div class="panel queue-action-panel">
         <div>
-            <strong>Поставить подтверждённые письма на отправку</strong>
+            <strong>{% if selected_batch %}Действие с письмами этой подготовки{% else %}Поставить подтверждённые письма на отправку{% endif %}</strong>
             <p class="muted">
                 {% if page_queueable_count %}
                     Доступно для выбора на этой странице: {{ page_queueable_count }}. Отметьте нужные письма и поставьте их на отправку.
                 {% else %}
                     На текущей странице нет писем в статусе «Подтверждено», поэтому выбирать и ставить на отправку нечего. Откройте фильтр «Подтверждено» или сначала подтвердите подготовленные письма.
                 {% endif %}
-                Отправка начнётся только если она включена и аварийная остановка снята.
+                Это не мгновенная доставка: после постановки система передаёт письмо SMTP-сервису, а доставку подтверждает отдельное событие.
             </p>
         </div>
         <div class="button-row">
@@ -121,25 +195,43 @@
                                     {% if can_queue_emails and email.status == "confirmed" and email.preparation_batch_id %}
                                         <form method="post" action="{% url 'communication_queue_selected' %}" data-confirm-queue="Поставить это письмо на отправку? Это не подтверждает доставку адресату.">
                                             {% csrf_token %}
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
                                             <input type="hidden" name="email_ids" value="{{ email.pk }}">
                                             <button class="button secondary compact" type="submit">На отправку</button>
                                         </form>
                                     {% endif %}
-                                    {% if email.status == "queued" %}
+                                    {% if can_hold_emails and email.can_be_held %}
+                                        <form method="post" action="{% url 'communication_hold_email' email.pk %}">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <button class="button secondary compact" type="submit" title="Отложить письмо до ручного возобновления">Отложить</button>
+                                        </form>
+                                    {% endif %}
+                                    {% if can_resume_emails and email.can_be_resumed %}
+                                        <form method="post" action="{% url 'communication_resume_email' email.pk %}">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <button class="button secondary compact" type="submit" title="Вернуть письмо к проверке или постановке на отправку">Возобновить</button>
+                                        </form>
+                                    {% endif %}
+                                    {% if email.can_be_cancelled %}
                                         <form method="post" action="{% url 'communication_cancel_email' email.pk %}" data-confirm-queue="Отменить письмо до начала отправки?">
                                             {% csrf_token %}
-                                            <button class="button secondary compact" type="submit">Отменить</button>
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <button class="button secondary compact" type="submit" title="Отменить письмо">Отменить</button>
                                         </form>
                                     {% endif %}
                                     {% if can_retry_emails and email.status == "temporary_failed" %}
                                         <form method="post" action="{% url 'communication_retry_email' email.pk %}">
                                             {% csrf_token %}
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
                                             <button class="button secondary compact" type="submit">Повторить</button>
                                         </form>
                                     {% endif %}
                                     {% if can_retry_emails and email.status == "submission_unknown" %}
                                         <form method="post" action="{% url 'communication_retry_email' email.pk %}" class="form-stack compact" data-confirm-queue="Результат прошлой отправки неизвестен. Повтор может создать дубль. Продолжить?">
                                             {% csrf_token %}
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
                                             <label class="checkbox-line">
                                                 <input type="checkbox" name="acknowledge_unknown_risk" value="1" required>
                                                 <span>Риск дубля</span>
@@ -186,25 +278,43 @@
                     {% if can_queue_emails and email.status == "confirmed" and email.preparation_batch_id %}
                         <form method="post" action="{% url 'communication_queue_selected' %}" data-confirm-queue="Поставить это письмо на отправку? Это не подтверждает доставку адресату.">
                             {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
                             <input type="hidden" name="email_ids" value="{{ email.pk }}">
                             <button class="button secondary compact" type="submit">На отправку</button>
                         </form>
                     {% endif %}
-                    {% if email.status == "queued" %}
+                    {% if can_hold_emails and email.can_be_held %}
+                        <form method="post" action="{% url 'communication_hold_email' email.pk %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button class="button secondary compact" type="submit" title="Отложить письмо до ручного возобновления">Отложить</button>
+                        </form>
+                    {% endif %}
+                    {% if can_resume_emails and email.can_be_resumed %}
+                        <form method="post" action="{% url 'communication_resume_email' email.pk %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button class="button secondary compact" type="submit" title="Вернуть письмо к проверке или постановке на отправку">Возобновить</button>
+                        </form>
+                    {% endif %}
+                    {% if email.can_be_cancelled %}
                         <form method="post" action="{% url 'communication_cancel_email' email.pk %}" data-confirm-queue="Отменить письмо до начала отправки?">
                             {% csrf_token %}
-                            <button class="button secondary compact" type="submit">Отменить</button>
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button class="button secondary compact" type="submit" title="Отменить письмо">Отменить</button>
                         </form>
                     {% endif %}
                     {% if can_retry_emails and email.status == "temporary_failed" %}
                         <form method="post" action="{% url 'communication_retry_email' email.pk %}">
                             {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
                             <button class="button secondary compact" type="submit">Повторить</button>
                         </form>
                     {% endif %}
                     {% if can_retry_emails and email.status == "submission_unknown" %}
                         <form method="post" action="{% url 'communication_retry_email' email.pk %}" class="form-stack compact" data-confirm-queue="Результат прошлой отправки неизвестен. Повтор может создать дубль. Продолжить?">
                             {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
                             <label class="checkbox-line">
                                 <input type="checkbox" name="acknowledge_unknown_risk" value="1" required>
                                 <span>Риск дубля</span>
@@ -225,9 +335,9 @@
 
 {% if page.paginator.num_pages > 1 %}
     <div class="pagination">
-        {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}{% if status %}&status={{ status }}{% endif %}">Назад</a>{% endif %}
+        {% if page.has_previous %}<a href="?{% if selected_batch %}batch={{ selected_batch.pk }}&{% endif %}page={{ page.previous_page_number }}{% if status %}&status={{ status }}{% endif %}">Назад</a>{% endif %}
         <span>Страница {{ page.number }} из {{ page.paginator.num_pages }}</span>
-        {% if page.has_next %}<a href="?page={{ page.next_page_number }}{% if status %}&status={{ status }}{% endif %}">Вперёд</a>{% endif %}
+        {% if page.has_next %}<a href="?{% if selected_batch %}batch={{ selected_batch.pk }}&{% endif %}page={{ page.next_page_number }}{% if status %}&status={{ status }}{% endif %}">Вперёд</a>{% endif %}
     </div>
 {% endif %}
 

@@ -1405,6 +1405,7 @@ def communication_prepare(request):
 
     if request.method == "POST" and request.POST.get("prepare_action") == "create":
         form = EmailPreparationForm(request.POST, email_choices=email_choices, user=request.user)
+        selected_email_tokens = set(request.POST.getlist("selected_emails"))
         if form.is_valid():
             prepare_token = form.cleaned_data.get("prepare_token", "")
             prepare_tokens = request.session.setdefault("email_prepare_tokens", {})
@@ -1483,6 +1484,7 @@ def communication_prepare(request):
             "package": initial_package.pk if initial_package else None,
         }
         form = EmailPreparationForm(initial=initial, email_choices=email_choices, user=request.user)
+        selected_email_tokens = {item["value"] for item in email_choices}
 
     return render(
         request,
@@ -1494,6 +1496,7 @@ def communication_prepare(request):
             "invalid_fragments": invalid_fragments,
             "inaccessible_count": inaccessible_count,
             "email_choices_count": len(email_choices),
+            "selected_email_tokens": selected_email_tokens,
             "from_name": settings.EMAIL_FROM_NAME,
             "from_email": settings.EMAIL_FROM_ADDRESS,
             "reply_to": settings.EMAIL_REPLY_TO,
@@ -1536,6 +1539,7 @@ def communication_preview_batch(request, batch_id):
         "delivered_count": status_counts[OutgoingEmail.Status.DELIVERED],
         "temporary_failed_count": status_counts[OutgoingEmail.Status.TEMPORARY_FAILED],
         "permanent_failed_count": status_counts[OutgoingEmail.Status.PERMANENT_FAILED],
+        "held_count": status_counts[OutgoingEmail.Status.HELD],
         "cancelled_count": status_counts[OutgoingEmail.Status.CANCELLED],
         "queueable_count": status_counts[OutgoingEmail.Status.CONFIRMED],
         "confirmable_count": status_counts[OutgoingEmail.Status.PREVIEWED],
@@ -1556,6 +1560,8 @@ def communication_preview_batch(request, batch_id):
             "total_emails": len(emails),
             "batch_summary": batch_summary,
             "can_queue_emails": request.user.is_superuser or request.user.has_perm("updates.queue_test_email"),
+            "can_hold_emails": can_hold_email(request.user),
+            "can_resume_emails": can_resume_held_email(request.user),
             "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
             "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
             "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,
@@ -1600,24 +1606,18 @@ def communication_confirm_batch(request, batch_id):
     batch = get_object_or_404(EmailPreparationBatch, pk=batch_id)
     ensure_user_can_access_batch(request.user, batch)
     emails = list(batch.emails.select_related("distribution", "template_version__template", "digest_version__digest", "package"))
-    confirmable_emails = [email for email in emails if email.status != OutgoingEmail.Status.CANCELLED]
+    selected_ids = {int(value) for value in request.POST.getlist("confirm_email_ids") if str(value).isdigit()}
+    previewed_emails = [email for email in emails if email.status == OutgoingEmail.Status.PREVIEWED]
+    if selected_ids:
+        confirmable_emails = [email for email in previewed_emails if email.pk in selected_ids]
+    else:
+        confirmable_emails = previewed_emails
     if not confirmable_emails:
-        messages.error(request, "Нет писем для подтверждения.")
+        messages.error(request, "Выберите письма в статусе предпросмотра для подтверждения.")
         return redirect("communication_preview_batch", batch_id=batch.pk)
     confirmed = 0
     for email in confirmable_emails:
         posted_fingerprint = request.POST.get(f"fingerprint_{email.pk}", "")
-        if email.status != OutgoingEmail.Status.PREVIEWED:
-            log_user_action(
-                actor=request.user,
-                action_type=UserActionLog.ActionType.EMAIL_FAILED,
-                title="Подтверждение письма заблокировано",
-                distribution=email.distribution,
-                description="Письмо не было в статусе предпросмотра.",
-                metadata={"email_id": email.pk, "batch_id": batch.pk},
-            )
-            messages.error(request, "Есть письма без свежего предпросмотра. Откройте предпросмотр заново.")
-            return redirect("communication_preview_batch", batch_id=batch.pk)
         if not posted_fingerprint or posted_fingerprint != preview_fingerprint(email):
             log_user_action(
                 actor=request.user,
@@ -1651,7 +1651,7 @@ def communication_confirm_batch(request, batch_id):
                 "has_attachment": bool(email.package_id),
             },
         )
-    messages.success(request, f"Подтверждено писем: {confirmed}. В очередь они пока не ставятся.")
+    messages.success(request, f"Подтверждено писем: {confirmed}. На отправку они пока не ставятся.")
     return redirect("communication_preview_batch", batch_id=batch.pk)
 
 
@@ -1667,8 +1667,9 @@ def communication_cancel_email(request, pk):
         OutgoingEmail.Status.CONFIRMED,
         OutgoingEmail.Status.QUEUED,
         OutgoingEmail.Status.TEMPORARY_FAILED,
+        OutgoingEmail.Status.HELD,
     }:
-        return HttpResponseBadRequest("Нельзя отменить письмо после начала обработки worker.")
+        return HttpResponseBadRequest("Нельзя отменить письмо после начала обработки отправки.")
     if email.status != OutgoingEmail.Status.CANCELLED:
         email.transition_to(OutgoingEmail.Status.CANCELLED, actor=request.user)
     log_user_action(
@@ -1679,14 +1680,87 @@ def communication_cancel_email(request, pk):
         metadata={"email_id": email.pk, "batch_id": email.preparation_batch_id},
     )
     messages.success(request, "Письмо исключено из подготовки.")
-    return redirect("communication_preview_batch", batch_id=email.preparation_batch_id)
+    return redirect(safe_next_url(request, fallback_name="communication_preview_batch", fallback_kwargs={"batch_id": email.preparation_batch_id}))
+
+
+HELD_ALLOWED_STATUSES = {
+    OutgoingEmail.Status.PREVIEWED,
+    OutgoingEmail.Status.CONFIRMED,
+    OutgoingEmail.Status.QUEUED,
+    OutgoingEmail.Status.TEMPORARY_FAILED,
+    OutgoingEmail.Status.SUBMISSION_UNKNOWN,
+}
+
+
+def can_hold_email(user) -> bool:
+    return user.is_superuser or user.has_perm("updates.hold_email_sending") or user.has_perm("updates.prepare_email")
+
+
+def can_resume_held_email(user) -> bool:
+    return user.is_superuser or user.has_perm("updates.resume_held_email") or user.has_perm("updates.prepare_email")
+
+
+def resume_target_for_held_email(email: OutgoingEmail) -> str:
+    if email.held_from_status == OutgoingEmail.Status.PREVIEWED:
+        return OutgoingEmail.Status.PREVIEWED
+    return OutgoingEmail.Status.CONFIRMED
+
+
+@login_required
+@require_POST
+def communication_hold_email(request, pk):
+    email = get_object_or_404(communication_email_queryset_for_user(request.user), pk=pk)
+    if not can_hold_email(request.user):
+        raise PermissionDenied("Нет права отложить письмо.")
+    if email.status not in HELD_ALLOWED_STATUSES:
+        return HttpResponseBadRequest("Это письмо нельзя отложить в текущем состоянии.")
+    previous_status = email.status
+    email.held_from_status = previous_status
+    email.held_by = request.user
+    email.transition_to(OutgoingEmail.Status.HELD, actor=request.user)
+    if previous_status == OutgoingEmail.Status.TEMPORARY_FAILED:
+        email.send_attempts.filter(can_retry=True).update(can_retry=False, next_retry_at=None)
+    log_user_action(
+        actor=request.user,
+        action_type=UserActionLog.ActionType.EMAIL_HELD,
+        title="Письмо отложено",
+        distribution=email.distribution,
+        metadata={"email_id": email.pk, "batch_id": email.preparation_batch_id, "previous_status": previous_status},
+    )
+    messages.success(request, "Письмо отложено. Отправка не начнётся, пока его не возобновят.")
+    return redirect(safe_next_url(request, fallback_name="communication_preview_batch", fallback_kwargs={"batch_id": email.preparation_batch_id}))
+
+
+@login_required
+@require_POST
+def communication_resume_email(request, pk):
+    email = get_object_or_404(communication_email_queryset_for_user(request.user), pk=pk)
+    if not can_resume_held_email(request.user):
+        raise PermissionDenied("Нет права возобновить отложенное письмо.")
+    if email.status != OutgoingEmail.Status.HELD:
+        return HttpResponseBadRequest("Возобновить можно только отложенное письмо.")
+    previous_status = email.held_from_status or ""
+    target_status = resume_target_for_held_email(email)
+    email.transition_to(target_status, actor=request.user)
+    log_user_action(
+        actor=request.user,
+        action_type=UserActionLog.ActionType.EMAIL_RESUMED,
+        title="Отложенное письмо возобновлено",
+        distribution=email.distribution,
+        metadata={"email_id": email.pk, "batch_id": email.preparation_batch_id, "previous_status": previous_status, "new_status": target_status},
+    )
+    if target_status == OutgoingEmail.Status.CONFIRMED:
+        messages.success(request, "Письмо возобновлено и снова ожидает решения: поставить на отправку или отменить.")
+    else:
+        messages.success(request, "Письмо возобновлено для проверки.")
+    return redirect(safe_next_url(request, fallback_name="communication_preview_batch", fallback_kwargs={"batch_id": email.preparation_batch_id}))
 
 
 @login_required
 @require_POST
 def communication_queue_batch(request, batch_id):
     if not (request.user.is_superuser or request.user.has_perm("updates.queue_test_email")):
-        raise PermissionDenied("Нет права на постановку писем в очередь.")
+        raise PermissionDenied("Нет права поставить письма на отправку.")
     batch = get_object_or_404(EmailPreparationBatch, pk=batch_id)
     ensure_user_can_access_batch(request.user, batch)
     selected_ids = [int(value) for value in request.POST.getlist("email_ids") if str(value).isdigit()]
@@ -1718,7 +1792,7 @@ def communication_queue_selected(request):
     selected_ids = [int(value) for value in request.POST.getlist("email_ids") if str(value).isdigit()]
     if not selected_ids:
         messages.error(request, "Выберите подтверждённые письма для постановки на отправку.")
-        return redirect("communication_email_list")
+        return redirect(safe_next_url(request, fallback_name="communication_email_list"))
     allowed_ids = list(communication_email_queryset_for_user(request.user).filter(pk__in=selected_ids).values_list("id", flat=True))
     try:
         queued = queue_confirmed_emails(allowed_ids, actor=request.user)
@@ -1733,7 +1807,15 @@ def communication_queue_selected(request):
         messages.error(request, str(exc))
     else:
         messages.success(request, f"Поставлено на отправку: {queued}. Обработка начнётся только при включённой отправке и выключенной аварийной остановке.")
-    return redirect("communication_email_list")
+    return redirect(safe_next_url(request, fallback_name="communication_email_list"))
+
+
+def communication_email_batch_filter_for_user(user, batch_id: int):
+    allowed_queryset = communication_email_queryset_for_user(user)
+    if not allowed_queryset.filter(preparation_batch_id=batch_id).exists():
+        return None, allowed_queryset.none()
+    batch = EmailPreparationBatch.objects.select_related("created_by").get(pk=batch_id)
+    return batch, allowed_queryset.filter(preparation_batch_id=batch_id)
 
 
 def communication_email_queryset_for_user(user):
@@ -1754,10 +1836,20 @@ def communication_email_queryset_for_user(user):
 
 def communication_queue_summary(queryset):
     status_counts = dict(queryset.values_list("status").annotate(total=Count("id")))
+    delivery_counts = dict(queryset.values_list("delivery_status").annotate(total=Count("id")))
     oldest_queued = queryset.filter(status=OutgoingEmail.Status.QUEUED).aggregate(value=Min("queued_at"))["value"]
     last_attempt_at = EmailSendAttempt.objects.filter(email__in=queryset).aggregate(value=Max("updated_at"))["value"]
     queued_count = status_counts.get(OutgoingEmail.Status.QUEUED, 0)
     sending_count = status_counts.get(OutgoingEmail.Status.SENDING, 0)
+    submitted_count = status_counts.get(OutgoingEmail.Status.SUBMITTED, 0)
+    delivered_count = delivery_counts.get(OutgoingEmail.DeliveryStatus.DELIVERED, 0)
+    review_count = queryset.filter(delivery_requires_review=True).count()
+    failed_count = (
+        status_counts.get(OutgoingEmail.Status.TEMPORARY_FAILED, 0)
+        + status_counts.get(OutgoingEmail.Status.PERMANENT_FAILED, 0)
+        + status_counts.get(OutgoingEmail.Status.SUBMISSION_UNKNOWN, 0)
+        + review_count
+    )
     worker_mode = "ready"
     worker_label = "Готова к отправке"
     worker_warning = ""
@@ -1768,17 +1860,54 @@ def communication_queue_summary(queryset):
     elif not getattr(settings, "EMAIL_SENDING_ENABLED", False):
         worker_mode = "disabled"
         worker_label = "Отправка выключена"
-        worker_warning = "Письма можно поставить в очередь, но отправка не начнётся до включения EMAIL_SENDING_ENABLED."
+        worker_warning = "Письма можно поставить на отправку, но отправка не начнётся до включения EMAIL_SENDING_ENABLED."
     elif queued_count or sending_count:
         worker_mode = "active"
         worker_label = "Идёт отправка"
+    total_count = queryset.count()
+    confirmed_count = status_counts.get(OutgoingEmail.Status.CONFIRMED, 0)
+    if status_counts.get(OutgoingEmail.Status.PREVIEWED, 0):
+        next_step_label = "Проверить и подтвердить письма"
+        next_step_detail = "Откройте подготовку, выберите проверенные письма и подтвердите их. Отправка на этом шаге не начнётся."
+    elif confirmed_count:
+        next_step_label = "Поставить подтверждённые письма на отправку"
+        next_step_detail = "Выберите нужные письма ниже. После подтверждения они будут ждать автоматической обработки."
+    elif queued_count or sending_count:
+        next_step_label = "Дождаться обработки"
+        next_step_detail = "Письма уже поставлены на отправку. Следите за SMTP-статусом и событиями доставки."
+    elif submitted_count and delivered_count < submitted_count:
+        next_step_label = "Ожидать подтверждение доставки"
+        next_step_detail = "SMTP-сервис принял письма. Доставка подтверждается отдельным событием Brevo."
+    elif delivered_count and total_count and delivered_count >= total_count:
+        next_step_label = "Подготовка завершена"
+        next_step_detail = "По всем письмам этой подготовки получено подтверждение доставки."
+    elif status_counts.get(OutgoingEmail.Status.HELD, 0):
+        next_step_label = "Проверить отложенные письма"
+        next_step_detail = "Отложенные письма не отправляются, пока пользователь не возобновит их вручную."
+    elif status_counts.get(OutgoingEmail.Status.CANCELLED, 0) == total_count and total_count:
+        next_step_label = "Подготовка отменена"
+        next_step_detail = "Все письма этой подготовки отменены."
+    else:
+        next_step_label = "Действий не требуется"
+        next_step_detail = "Сейчас для этой выборки нет доступного следующего шага."
     return {
         "status_counts": status_counts,
+        "delivery_counts": delivery_counts,
+        "total_count": total_count,
         "queued_count": queued_count,
         "sending_count": sending_count,
         "temporary_failed_count": status_counts.get(OutgoingEmail.Status.TEMPORARY_FAILED, 0),
+        "permanent_failed_count": status_counts.get(OutgoingEmail.Status.PERMANENT_FAILED, 0),
         "submission_unknown_count": status_counts.get(OutgoingEmail.Status.SUBMISSION_UNKNOWN, 0),
-        "confirmed_count": status_counts.get(OutgoingEmail.Status.CONFIRMED, 0),
+        "confirmed_count": confirmed_count,
+        "previewed_count": status_counts.get(OutgoingEmail.Status.PREVIEWED, 0),
+        "submitted_count": submitted_count,
+        "delivered_count": delivered_count,
+        "delivery_pending_count": delivery_counts.get(OutgoingEmail.DeliveryStatus.PENDING, 0),
+        "failed_count": failed_count,
+        "review_count": review_count,
+        "held_count": status_counts.get(OutgoingEmail.Status.HELD, 0),
+        "cancelled_count": status_counts.get(OutgoingEmail.Status.CANCELLED, 0),
         "oldest_queued": oldest_queued,
         "last_attempt_at": last_attempt_at,
         "worker_mode": worker_mode,
@@ -1787,13 +1916,26 @@ def communication_queue_summary(queryset):
         "sending_enabled": getattr(settings, "EMAIL_SENDING_ENABLED", False),
         "emergency_stop": getattr(settings, "MAIL_EMERGENCY_STOP", False),
         "backend_mode": getattr(settings, "EMAIL_BACKEND_MODE", ""),
+        "next_step_label": next_step_label,
+        "next_step_detail": next_step_detail,
     }
 
 
 @login_required
 def communication_email_list(request):
     status = request.GET.get("status", "")
+    batch_param = (request.GET.get("batch") or "").strip()
+    selected_batch = None
+    batch_filter_error = ""
     queryset = communication_email_queryset_for_user(request.user)
+    if batch_param:
+        if batch_param.isdigit():
+            selected_batch, queryset = communication_email_batch_filter_for_user(request.user, int(batch_param))
+            if selected_batch is None:
+                batch_filter_error = "Подготовка писем не найдена или недоступна."
+        else:
+            queryset = queryset.none()
+            batch_filter_error = "Некорректный номер подготовки писем."
     queue_summary = communication_queue_summary(queryset)
     status_counts = queue_summary["status_counts"]
     if status:
@@ -1812,11 +1954,16 @@ def communication_email_list(request):
         {
             "page": page,
             "status": status,
+            "batch_param": batch_param,
+            "selected_batch": selected_batch,
+            "batch_filter_error": batch_filter_error,
             "status_counts": status_counts,
             "status_choices": status_choices,
             "queue_summary": queue_summary,
             "page_queueable_count": page_queueable_count,
             "can_queue_emails": request.user.is_superuser or request.user.has_perm("updates.queue_test_email"),
+            "can_hold_emails": can_hold_email(request.user),
+            "can_resume_emails": can_resume_held_email(request.user),
             "can_retry_emails": request.user.is_superuser or request.user.has_perm("updates.retry_test_email"),
             "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
             "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
@@ -1837,7 +1984,7 @@ def communication_retry_email(request, pk):
         messages.error(request, str(exc))
     else:
         messages.success(request, "Письмо возвращено в тестовую очередь.")
-    return redirect("communication_email_list")
+    return redirect(safe_next_url(request, fallback_name="communication_email_list"))
 
 
 @login_required

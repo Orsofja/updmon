@@ -3,226 +3,307 @@
 {% block title %}Предпросмотр писем{% endblock %}
 
 {% block content %}
-<div class="section-title">
-    <div>
-        <h1>Подготовка писем #{{ batch.pk }}</h1>
-        <p>Проверьте получателей и содержание, подтвердите письма, затем отдельно поставьте подтверждённые письма в очередь.</p>
-    </div>
-    <div class="button-row">
-        <a class="button secondary" href="{% url 'communication_email_list' %}">Журнал писем</a>
-        <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
-    </div>
-</div>
-
-<div class="mail-workflow" aria-label="Путь подготовки писем">
-    <div class="mail-workflow-step is-done">
-        <span>1</span>
-        <strong>Черновики</strong>
-        <small>{{ batch_summary.active_count }} писем</small>
-    </div>
-    <div class="mail-workflow-step {% if batch_summary.previewed_count %}is-active{% elif batch_summary.confirmed_count or batch_summary.queued_count or batch_summary.submitted_count or batch_summary.delivered_count %}is-done{% endif %}">
-        <span>2</span>
-        <strong>Проверка</strong>
-        <small>{{ batch_summary.previewed_count }} к подтверждению</small>
-    </div>
-    <div class="mail-workflow-step {% if batch_summary.confirmed_count %}is-active{% elif batch_summary.queued_count or batch_summary.submitted_count or batch_summary.delivered_count %}is-done{% endif %}">
-        <span>3</span>
-        <strong>Подтверждение</strong>
-        <small>{{ batch_summary.confirmed_count }} готово</small>
-    </div>
-    <div class="mail-workflow-step {% if batch_summary.queued_count or batch_summary.sending_count %}is-active{% elif batch_summary.submitted_count or batch_summary.delivered_count %}is-done{% endif %}">
-        <span>4</span>
-        <strong>Очередь</strong>
-        <small>{{ batch_summary.queued_count }} ожидает</small>
-    </div>
-</div>
-
-<div class="panel">
-    <div class="section-head">
+<div class="mail-stage-page">
+    <div class="mail-stage-header">
         <div>
-            <strong>Сводка batch:</strong> {{ batch_summary.active_count }} активных писем, {{ batch_summary.recipient_count }} получателей, {{ batch_summary.attachment_count }} вложений
-            <p class="muted">
-                Текущий backend: {{ mail_backend_mode }}.
-                {% if mail_backend_mode == "file" %}
-                    File-backend сохраняет тестовое MIME-письмо локально и не доставляет его клиенту.
-                {% elif mail_backend_mode == "locmem" %}
-                    Locmem-backend обрабатывает письмо только в памяти тестового процесса.
-                {% elif mail_backend_mode == "smtp" %}
-                    SMTP-backend используется только отдельной очередью отправки; на этапе предпросмотра и подтверждения письмо не отправляется.
-                {% else %}
-                    На этапе предпросмотра и подтверждения письмо не отправляется.
-                {% endif %}
-            </p>
+            <h1>Подготовка писем #{{ batch.pk }}</h1>
+            <p>Проверьте получателей и содержание, подтвердите письма. Отправка не выполняется на этом этапе.</p>
         </div>
+        <div class="mail-stage-steps" aria-label="Путь подготовки писем">
+            <span class="mail-stage-step is-done"><b>1</b> Подготовка</span>
+            <span class="mail-stage-step {% if batch_summary.previewed_count %}is-active{% elif batch_summary.confirmed_count or batch_summary.queued_count or batch_summary.submitted_count or batch_summary.delivered_count %}is-done{% endif %}"><b>2</b> Проверка <small>{{ batch_summary.previewed_count }} к подтверждению</small></span>
+            <span class="mail-stage-step {% if batch_summary.confirmed_count %}is-active{% elif batch_summary.queued_count or batch_summary.submitted_count or batch_summary.delivered_count %}is-done{% endif %}"><b>3</b> Подтверждение <small>{{ batch_summary.confirmed_count }} готово</small></span>
+            <span class="mail-stage-step {% if batch_summary.queued_count or batch_summary.sending_count %}is-active{% elif batch_summary.submitted_count or batch_summary.delivered_count %}is-done{% endif %}"><b>4</b> Отправка <small>{{ batch_summary.queued_count }} ожидает</small></span>
+        </div>
+    </div>
+
+    <div class="mail-stage-toolbar">
+        <div>
+            <strong>Действие по текущей подготовке. Следующий шаг:</strong>
+            {% if batch_summary.previewed_count %}
+                подтвердить проверенные письма. Подтверждение фиксирует содержание, но ещё не ставит письма на отправку.
+            {% elif batch_summary.queueable_count %}
+                выбрать подтверждённые письма и поставить их на отправку. Это последний интерфейсный шаг перед автоматической обработкой.
+            {% elif batch_summary.queued_count or batch_summary.sending_count %}
+                следить за обработкой на странице статуса отправки этой подготовки.
+            {% elif batch_summary.submitted_count or batch_summary.delivered_count %}
+                проверить SMTP-статус и события доставки.
+            {% else %}
+                доступного массового действия сейчас нет.
+            {% endif %}
+        </div>
+        <div class="button-row">
+            <a class="button secondary" href="{% url 'communication_email_list' %}?batch={{ batch.pk }}">Статус отправки</a>
+            <a class="button secondary" href="{% url 'communication_email_list' %}">Общий журнал</a>
+            <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
+        </div>
+    </div>
+
+    <div class="mail-system-note {% if mail_emergency_stop %}is-warning{% else %}is-ok{% endif %}">
         {% if mail_emergency_stop %}
-            <span class="badge badge-red">Аварийная остановка включена</span>
+            Аварийная остановка включена. Новые письма не ставятся на отправку.
         {% elif not mail_sending_enabled %}
-            <span class="badge badge-muted">Тестовая очередь выключена</span>
+            Отправка выключена. Письма можно подготовить и подтвердить, но автоматическая обработка не начнётся.
         {% else %}
-            <span class="badge badge-green">Тестовая очередь доступна</span>
+            Отправка доступна. Постановка подтверждённых писем на отправку разрешит системе начать обработку.
         {% endif %}
     </div>
-    <div class="batch-next-step">
-        {% if batch_summary.previewed_count %}
-            <strong>Следующий шаг:</strong> проверьте письма ниже и нажмите «Подтвердить проверенные письма». После подтверждения снимки письма и вложения станут неизменяемыми.
-        {% elif batch_summary.queueable_count %}
-            <strong>Следующий шаг:</strong> выберите подтверждённые письма и нажмите «Поставить на отправку». Это последний интерфейсный шаг перед автоматической обработкой: если отправка включена и аварийная остановка снята, система сможет начать SMTP-передачу.
-        {% elif batch_summary.queued_count or batch_summary.sending_count %}
-            <strong>Следующий шаг:</strong> следите за обработкой в журнале писем. Система обновит SMTP-статус, а доставка изменится после webhook-события.
-        {% elif batch_summary.submitted_count or batch_summary.delivered_count %}
-            <strong>Готово:</strong> письма уже переданы backend. Фактическая доставка отображается отдельным статусом доставки.
-        {% else %}
-            <strong>Нет доступного действия:</strong> в batch нет писем, которые можно подтвердить или поставить в очередь.
+
+    <form method="post" action="{% url 'communication_confirm_batch' batch.pk %}">
+        {% csrf_token %}
+        {% for row in emails %}
+            <input type="hidden" name="fingerprint_{{ row.email.pk }}" value="{{ row.fingerprint }}">
+        {% endfor %}
+
+        <section class="panel mail-stage-card batch-review-panel">
+            <div class="mail-card-head">
+                <div>
+                    <h2>Письма в подготовке</h2>
+                    <p class="muted">
+                        Краткий список для контроля получателей перед действием.
+                        {% if batch_summary.is_uniform %}
+                            Письма подготовлены по одному набору шаблона, обзора и вложения; подробный образец показан ниже один раз.
+                        {% else %}
+                            В подготовке есть отличающиеся шаблоны, обзоры или вложения; проверьте строки отдельно.
+                        {% endif %}
+                    </p>
+                    {% if not batch_summary.confirmable_count %}
+                        <p class="muted">Нет писем в статусе предпросмотра для подтверждения.</p>
+                    {% endif %}
+                </div>
+                {% if batch_summary.previewed_count %}
+                    <label class="check-row compact"><input type="checkbox" data-confirm-check-all checked> Выбрать к подтверждению · {{ batch_summary.previewed_count }}</label>
+                {% elif can_queue_emails and batch_summary.queueable_count %}
+                    <label class="check-row compact"><input type="checkbox" data-batch-check-all checked> Выбрать подтверждённые · {{ batch_summary.queueable_count }}</label>
+                {% endif %}
+            </div>
+
+            <div class="table-shell batch-table-shell">
+                <table class="compact-table batch-review-table">
+                    <thead>
+                        <tr>
+                            <th>{% if batch_summary.previewed_count %}Подтвердить{% elif batch_summary.queueable_count %}На отправку{% else %}Письмо{% endif %}</th>
+                            <th>Получатель</th>
+                            <th>Статус</th>
+                            <th>Шаблон</th>
+                            <th>Обзор</th>
+                            <th>Вложение</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in emails %}
+                            {% with email=row.email %}
+                                <tr
+                                    class="{% if forloop.first %}is-active{% endif %}"
+                                    data-mail-preview-row
+                                    data-email-id="{{ email.pk }}"
+                                    data-recipient="{{ email.masked_recipient_email|escape }}"
+                                    data-channel="{{ email.channel.name|default:"-"|escape }}"
+                                    data-from="{{ email.from_name_snapshot|escape }} &lt;{{ email.from_email_snapshot|escape }}&gt;"
+                                    data-reply-to="{{ email.reply_to_email_snapshot|escape }}"
+                                    data-template="{{ email.template_version.template.name|default:"-"|escape }} v{{ email.template_version.version_number|default:"-" }}"
+                                    data-digest="{% if email.digest_version %}{{ email.digest_version.title|escape }}{% if email.digest_version.update_period %} · {{ email.digest_version.update_period|escape }}{% endif %} · v{{ email.digest_version.version_number }}{% else %}Без обзора{% endif %}"
+                                    data-attachment="{% if email.package %}{{ email.package.zip_filename|escape }} · {{ email.package.zip_size|filesizeformat }}{% else %}Не выбрано{% endif %}"
+                                    data-subject="{{ email.subject_snapshot|escape }}"
+                                    data-text="{{ email.text_body_snapshot|escape }}"
+                                    data-html="{{ email.html_body_snapshot|escape }}"
+                                    tabindex="0"
+                                    aria-current="{% if forloop.first %}true{% else %}false{% endif %}"
+                                >
+                                    <td data-label="{% if email.status == "previewed" %}Подтвердить{% elif email.status == "confirmed" %}На отправку{% else %}Письмо{% endif %}">
+                                        {% if email.status == "previewed" %}
+                                            <input type="checkbox" name="confirm_email_ids" value="{{ email.pk }}" checked data-confirm-email-checkbox aria-label="Подтвердить письмо {{ email.pk }}">
+                                        {% elif can_queue_emails and email.status == "confirmed" %}
+                                            <input type="checkbox" name="email_ids" value="{{ email.pk }}" checked data-batch-email-checkbox aria-label="Поставить письмо {{ email.pk }} на отправку">
+                                        {% else %}
+                                            <span class="mail-row-icon" aria-hidden="true">✉</span>
+                                        {% endif %}
+                                    </td>
+                                    <td data-label="Получатель">
+                                        <strong>{{ email.masked_recipient_email }}</strong><br>
+                                        <a href="{% url 'distribution_detail' email.distribution.pk %}">{{ email.distribution.client_title|default:"Без названия" }}</a>
+                                        <span class="muted">· {{ email.distribution.distr_no }}</span>
+                                    </td>
+                                    <td data-label="Статус"><span class="badge">{{ email.user_status_label }}</span></td>
+                                    <td data-label="Шаблон">{{ email.template_version.template.name|default:"-" }} <span class="muted">v{{ email.template_version.version_number|default:"-" }}</span></td>
+                                    <td data-label="Обзор">{% if email.digest_version %}{{ email.digest_version.title }}{% if email.digest_version.update_period %}<br><span class="muted">{{ email.digest_version.update_period }}</span>{% endif %} <span class="muted">v{{ email.digest_version.version_number }}</span>{% else %}<span class="muted">Без обзора</span>{% endif %}</td>
+                                    <td data-label="Вложение">{% if email.package %}{{ email.package.zip_filename }}<br><span class="muted">{{ email.package.zip_size|filesizeformat }}</span>{% else %}<span class="muted">Нет</span>{% endif %}</td>
+                                </tr>
+                            {% endwith %}
+                        {% empty %}
+                            <tr><td colspan="6">Писем в подготовке нет.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        {% for row in emails %}
+            {% with email=row.email %}
+                {% if forloop.first %}
+                    <section class="panel mail-stage-card email-sample-panel">
+                        <div class="mail-card-head">
+                            <div>
+                                <h2>Образец письма</h2>
+                                <p class="muted">Показан один образец из текущей подготовки. Отправка не выполняется.</p>
+                            </div>
+                            <div class="button-row">
+                                {% if email.status != "confirmed" and email.status != "queued" and email.status != "sending" and email.status != "submitted" %}
+                                    <a class="button secondary compact" href="{% url 'communication_edit_email' email.pk %}">Редактировать</a>
+                                {% endif %}
+                                {% if email.status != "submitted" %}
+                                    <button class="button secondary compact" type="submit" formaction="{% url 'communication_cancel_email' email.pk %}">Исключить</button>
+                                {% endif %}
+                            </div>
+                        </div>
+
+                        <div class="mail-preview-grid">
+                            <aside class="mail-preview-meta">
+                                <dl class="definition-list compact">
+                                    <dt>Кому</dt><dd data-mail-preview-target="recipient">{{ email.masked_recipient_email }}</dd>
+                                    <dt>Канал</dt><dd data-mail-preview-target="channel">{{ email.channel.name|default:"-" }}</dd>
+                                    <dt>От</dt><dd data-mail-preview-target="from">{{ email.from_name_snapshot }} &lt;{{ email.from_email_snapshot }}&gt;</dd>
+                                    <dt>Reply-To</dt><dd data-mail-preview-target="replyTo">{{ email.reply_to_email_snapshot }}</dd>
+                                    <dt>Шаблон</dt><dd data-mail-preview-target="template">{{ email.template_version.template.name|default:"-" }} v{{ email.template_version.version_number|default:"-" }}</dd>
+                                    <dt>Обзор</dt><dd data-mail-preview-target="digest">{% if email.digest_version %}{{ email.digest_version.title }}{% if email.digest_version.update_period %} · {{ email.digest_version.update_period }}{% endif %} · v{{ email.digest_version.version_number }}{% else %}Без обзора{% endif %}</dd>
+                                    <dt>Вложение</dt><dd data-mail-preview-target="attachment">{% if email.package %}{{ email.package.zip_filename }} · {{ email.package.zip_size|filesizeformat }}{% else %}Не выбрано{% endif %}</dd>
+                                </dl>
+                                <div class="mail-subject-box">
+                                    <span class="muted">Тема</span>
+                                    <strong data-mail-preview-target="subject">{{ email.subject_snapshot }}</strong>
+                                </div>
+                                <details class="mail-details">
+                                    <summary>Plain text и технические параметры</summary>
+                                    <pre class="plain-preview" data-mail-preview-target="text">{{ email.text_body_snapshot }}</pre>
+                                </details>
+                                <details class="mail-details">
+                                    <summary>HTML и технические параметры</summary>
+                                    <p class="muted">HTML изолирован в безопасном предпросмотре справа.</p>
+                                </details>
+                            </aside>
+                            <div class="mail-preview-pane">
+                                <iframe class="email-preview-frame" title="Предпросмотр подготовленного письма" sandbox="" srcdoc="{{ email.html_body_snapshot|escape }}" data-mail-preview-frame></iframe>
+                            </div>
+                        </div>
+                    </section>
+                {% endif %}
+            {% endwith %}
+        {% endfor %}
+
+        {% if total_emails %}
+            <div class="mail-bottom-actionbar">
+                <div class="mail-action-summary">
+                    <span class="mail-action-icon" aria-hidden="true">✓</span>
+                    <div>
+                        <strong>
+                            {% if batch_summary.confirmable_count %}
+                                Выбрано: <span data-confirm-selected-count>{{ batch_summary.confirmable_count }}</span> из {{ batch_summary.confirmable_count }} к подтверждению
+                            {% elif batch_summary.queueable_count %}
+                                Подтверждено: {{ batch_summary.queueable_count }} писем
+                            {% else %}
+                                Активных писем: {{ batch_summary.active_count }}
+                            {% endif %}
+                        </strong>
+                        <p>
+                            {% if batch_summary.confirmable_count %}
+                                Подтверждение фиксирует содержание, но ещё не ставит письма на отправку. Постановка на отправку не равна доставке.
+                            {% elif batch_summary.queueable_count %}
+                                Постановка на отправку не равна доставке. Это не подтверждает доставку адресату.
+                            {% else %}
+                                Следите за дальнейшим статусом в журнале писем.
+                            {% endif %}
+                        </p>
+                    </div>
+                </div>
+                <div class="button-row">
+                    <a class="button secondary" href="{% url 'communication_prepare' %}?distribution={{ emails.0.email.distribution_id }}">Назад к параметрам</a>
+                    <button class="button primary" type="submit" data-confirm-submit {% if not batch_summary.confirmable_count %}disabled title="Нет писем в статусе предпросмотра для подтверждения"{% endif %}>Подтвердить выбранные письма</button>
+                    {% if can_queue_emails %}
+                        <button class="button secondary" type="submit" formaction="{% url 'communication_queue_batch' batch.pk %}" {% if not batch_summary.queueable_count %}disabled title="Нет подтверждённых писем для постановки на отправку"{% endif %} data-confirm-queue="Поставить выбранные подтверждённые письма на отправку? Если отправка включена и аварийная остановка снята, система сможет начать SMTP-передачу автоматически.">Поставить на отправку</button>
+                    {% endif %}
+                </div>
+            </div>
         {% endif %}
-    </div>
+    </form>
 </div>
 
-<form method="post" action="{% url 'communication_confirm_batch' batch.pk %}">
-    {% csrf_token %}
-    {% for row in emails %}
-        <input type="hidden" name="fingerprint_{{ row.email.pk }}" value="{{ row.fingerprint }}">
-    {% endfor %}
-    {% if total_emails %}
-        <div class="panel batch-action-panel">
-            <div>
-                <strong>Действие по текущей подготовке</strong>
-                <p class="muted">
-                    {% if batch_summary.confirmable_count %}
-                        Подтверждение фиксирует проверенные письма, но не ставит их в очередь.
-                    {% elif batch_summary.queueable_count %}
-                        Постановка на отправку разрешает системе обработать выбранные письма. Это не подтверждение доставки адресату.
-                    {% else %}
-                        Для текущего состояния batch нет массового действия.
-                    {% endif %}
-                </p>
-            </div>
-            <div class="button-row">
-                <button class="button primary" type="submit" {% if not batch_summary.confirmable_count %}disabled title="Нет писем в статусе предпросмотра для подтверждения"{% endif %}>Подтвердить проверенные письма</button>
-                {% if can_queue_emails %}
-                    <button class="button secondary" type="submit" formaction="{% url 'communication_queue_batch' batch.pk %}" {% if not batch_summary.queueable_count %}disabled title="Нет подтверждённых писем для постановки на отправку"{% endif %} data-confirm-queue="Поставить выбранные подтверждённые письма на отправку? Если отправка включена и аварийная остановка снята, система сможет начать SMTP-передачу автоматически.">Поставить на отправку</button>
-                {% endif %}
-            </div>
-        </div>
-    {% endif %}
-
-    <div class="panel batch-review-panel">
-        <div class="section-head">
-            <div>
-                <h2>Письма в подготовке</h2>
-                <p class="muted">
-                    Короткий список для контроля перед действием.
-                    {% if batch_summary.is_uniform %}
-                        Письма подготовлены по одному набору шаблона, обзора и вложения; подробный образец показан ниже один раз.
-                    {% else %}
-                        В batch есть разные шаблоны, обзоры или вложения; проверьте отличающиеся строки в таблице и образец ниже.
-                    {% endif %}
-                </p>
-            </div>
-            {% if can_queue_emails and batch_summary.queueable_count %}
-                <label class="check-row compact"><input type="checkbox" data-batch-check-all checked> Выбрать подтверждённые · {{ batch_summary.queueable_count }}</label>
-            {% endif %}
-        </div>
-        <div class="table-scroll">
-            <table class="data-table compact-table">
-                <thead>
-                    <tr>
-                        <th>В очередь</th>
-                        <th>Клиент</th>
-                        <th>Адрес</th>
-                        <th>Статус</th>
-                        <th>Шаблон</th>
-                        <th>Обзор</th>
-                        <th>Вложение</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for row in emails %}
-                        {% with email=row.email %}
-                            <tr>
-                                <td>
-                                    {% if can_queue_emails and email.status == "confirmed" %}
-                                        <input type="checkbox" name="email_ids" value="{{ email.pk }}" checked data-batch-email-checkbox aria-label="Поставить письмо {{ email.pk }} в очередь">
-                                    {% else %}
-                                        <span class="muted">-</span>
-                                    {% endif %}
-                                </td>
-                                <td><a href="{% url 'distribution_detail' email.distribution.pk %}">{{ email.distribution.client_title|default:"Без названия" }}</a><br><span class="muted">{{ email.distribution.distr_no }}</span></td>
-                                <td>{{ email.masked_recipient_email }}</td>
-                                <td><span class="badge">{{ email.user_status_label }}</span></td>
-                                <td>{{ email.template_version.template.name|default:"-" }}<br><span class="muted">v{{ email.template_version.version_number|default:"-" }}</span></td>
-                                <td>{% if email.digest_version %}{{ email.digest_version.title }}{% if email.digest_version.update_period %}<br><span class="muted">{{ email.digest_version.update_period }}</span>{% endif %}<br><span class="muted">v{{ email.digest_version.version_number }}</span>{% else %}<span class="muted">Без обзора</span>{% endif %}</td>
-                                <td>{% if email.package %}{{ email.package.zip_filename }}<br><span class="muted">{{ email.package.zip_size|filesizeformat }}</span>{% else %}<span class="muted">Нет</span>{% endif %}</td>
-                            </tr>
-                        {% endwith %}
-                    {% empty %}
-                        <tr><td colspan="7">Писем в подготовке нет.</td></tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    {% for row in emails %}
-        {% with email=row.email %}
-            {% if forloop.first %}
-            <article class="panel email-sample-panel">
-                <div class="section-head">
-                    <div>
-                        <h2>Образец письма</h2>
-                        <p class="muted">{{ email.distribution.client_title|default:"Без названия" }} · {{ email.distribution.distr_no }} · {{ email.masked_recipient_email }} · {{ email.user_status_label }}</p>
-                    </div>
-                    <div class="button-row">
-                        {% if email.status != "confirmed" and email.status != "queued" and email.status != "sending" and email.status != "submitted" %}
-                            <a class="button secondary compact" href="{% url 'communication_edit_email' email.pk %}">Редактировать</a>
-                        {% endif %}
-                        {% if email.status != "submitted" %}
-                            <button class="button secondary compact" type="submit" formaction="{% url 'communication_cancel_email' email.pk %}">Исключить</button>
-                        {% endif %}
-                    </div>
-                </div>
-
-                <div class="grid">
-                    <div>
-                        <h3>Параметры</h3>
-                        <dl class="definition-list">
-                            <dt>Канал</dt><dd>{{ email.channel.name|default:"-" }}</dd>
-                            <dt>From</dt><dd>{{ email.from_name_snapshot }} &lt;{{ email.from_email_snapshot }}&gt;</dd>
-                            <dt>Reply-To</dt><dd>{{ email.reply_to_email_snapshot }}</dd>
-                            <dt>Шаблон</dt><dd>{{ email.template_version.template.name|default:"-" }} v{{ email.template_version.version_number|default:"-" }}</dd>
-                            <dt>Обзор</dt><dd>{% if email.digest_version %}{{ email.digest_version.title }}{% if email.digest_version.update_period %} · {{ email.digest_version.update_period }}{% endif %} · v{{ email.digest_version.version_number }}{% else %}Без обзора{% endif %}</dd>
-                            <dt>Вложение</dt><dd>{% if email.package %}{{ email.package.zip_filename }} · {{ email.package.zip_size|filesizeformat }}{% else %}Не выбрано{% endif %}</dd>
-                        </dl>
-                    </div>
-                    <div>
-                        <h3>Plain text</h3>
-                        <pre class="plain-preview">{{ email.text_body_snapshot }}</pre>
-                    </div>
-                </div>
-
-                <h3>Тема</h3>
-                <div class="panel-subtle">{{ email.subject_snapshot }}</div>
-
-                <h3>HTML-представление</h3>
-                <iframe class="email-preview-frame" sandbox="" srcdoc="{{ email.html_body_snapshot|escape }}"></iframe>
-            </article>
-            {% endif %}
-        {% endwith %}
-    {% endfor %}
-
-    {% if total_emails %}
-        <div class="form-actions sticky-actions">
-            <button class="button primary" type="submit" {% if not batch_summary.confirmable_count %}disabled title="Нет писем в статусе предпросмотра для подтверждения"{% endif %}>Подтвердить проверенные письма</button>
-            {% if can_queue_emails %}
-                <button class="button secondary" type="submit" formaction="{% url 'communication_queue_batch' batch.pk %}" {% if not batch_summary.queueable_count %}disabled title="Нет подтверждённых писем для постановки на отправку"{% endif %} data-confirm-queue="Поставить выбранные подтверждённые письма на отправку? Если отправка включена и аварийная остановка снята, система сможет начать SMTP-передачу автоматически.">Поставить на отправку</button>
-            {% endif %}
-            <span class="muted">Постановка на отправку не равна доставке. Система начнёт обработку только если отправка включена и аварийная остановка снята.</span>
-        </div>
-    {% endif %}
-</form>
 <script>
 document.addEventListener("DOMContentLoaded", () => {
     const batchCheckAll = document.querySelector("[data-batch-check-all]");
     const batchBoxes = Array.from(document.querySelectorAll("[data-batch-email-checkbox]"));
+    const confirmCheckAll = document.querySelector("[data-confirm-check-all]");
+    const confirmBoxes = Array.from(document.querySelectorAll("[data-confirm-email-checkbox]"));
+    const confirmCounter = document.querySelector("[data-confirm-selected-count]");
+    const confirmSubmit = document.querySelector("[data-confirm-submit]");
+    const previewRows = Array.from(document.querySelectorAll("[data-mail-preview-row]"));
+    const previewFrame = document.querySelector("[data-mail-preview-frame]");
+    const previewTargets = {
+        recipient: document.querySelector("[data-mail-preview-target='recipient']"),
+        channel: document.querySelector("[data-mail-preview-target='channel']"),
+        from: document.querySelector("[data-mail-preview-target='from']"),
+        replyTo: document.querySelector("[data-mail-preview-target='replyTo']"),
+        template: document.querySelector("[data-mail-preview-target='template']"),
+        digest: document.querySelector("[data-mail-preview-target='digest']"),
+        attachment: document.querySelector("[data-mail-preview-target='attachment']"),
+        subject: document.querySelector("[data-mail-preview-target='subject']"),
+        text: document.querySelector("[data-mail-preview-target='text']"),
+    };
+    const activatePreviewRow = (row) => {
+        if (!row || !previewFrame) {
+            return;
+        }
+        previewRows.forEach((item) => {
+            const active = item === row;
+            item.classList.toggle("is-active", active);
+            item.setAttribute("aria-current", active ? "true" : "false");
+        });
+        Object.entries(previewTargets).forEach(([key, target]) => {
+            if (target) {
+                target.textContent = row.dataset[key] || "-";
+            }
+        });
+        previewFrame.srcdoc = row.dataset.html || "";
+    };
+    previewRows.forEach((row) => {
+        row.addEventListener("click", (event) => {
+            if (event.target.closest("a, button, input, label")) {
+                return;
+            }
+            activatePreviewRow(row);
+        });
+        row.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter" && event.key !== " ") {
+                return;
+            }
+            if (event.target.closest("a, button, input, label")) {
+                return;
+            }
+            event.preventDefault();
+            activatePreviewRow(row);
+        });
+    });
+    const updateConfirmSelection = () => {
+        const selected = confirmBoxes.filter((box) => box.checked).length;
+        if (confirmCounter) {
+            confirmCounter.textContent = selected;
+        }
+        if (confirmSubmit && confirmBoxes.length) {
+            confirmSubmit.disabled = selected === 0;
+            confirmSubmit.title = selected === 0 ? "Выберите хотя бы одно письмо для подтверждения" : "";
+        }
+        if (confirmCheckAll) {
+            confirmCheckAll.checked = confirmBoxes.length > 0 && confirmBoxes.every((box) => box.checked);
+            confirmCheckAll.indeterminate = confirmBoxes.some((box) => box.checked) && !confirmCheckAll.checked;
+        }
+    };
+    if (confirmCheckAll) {
+        confirmCheckAll.addEventListener("change", () => {
+            confirmBoxes.forEach((box) => { box.checked = confirmCheckAll.checked; });
+            updateConfirmSelection();
+        });
+    }
+    confirmBoxes.forEach((box) => box.addEventListener("change", updateConfirmSelection));
+    updateConfirmSelection();
     if (batchCheckAll) {
         batchCheckAll.addEventListener("change", () => {
             batchBoxes.forEach((box) => { box.checked = batchCheckAll.checked; });

@@ -460,6 +460,15 @@
         .queue-dashboard { display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: var(--space-3); margin-bottom: var(--space-3); }
         .queue-card { min-width: 0; display: grid; gap: 4px; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); }
         .queue-card strong { font-size: 24px; line-height: 1.1; }
+        .batch-status-page { gap: var(--space-3); margin-bottom: var(--space-4); }
+        .batch-status-steps { justify-content: flex-start; }
+        .batch-status-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, .34fr); gap: var(--space-4); align-items: center; padding: var(--space-4); border-color: rgba(29,78,216,.2); background: #EFF6FF; }
+        .batch-status-hero h2 { margin: 3px 0 6px; font-size: 22px; }
+        .batch-status-hero p { margin: 0; color: var(--muted); }
+        .batch-status-hero p + p { margin-top: 8px; }
+        .batch-status-note { padding: var(--space-3); border: 1px solid rgba(29,78,216,.18); border-radius: var(--radius-md); background: #fff; }
+        .batch-status-note p { margin-top: 5px; }
+        .batch-status-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-3); }
         .queue-action-panel { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
         .queue-action-panel p { margin: 4px 0 0; }
         .queue-action-panel > div:first-child { min-width: 0; }
@@ -489,6 +498,115 @@
         .email-sample-panel .grid { gap: var(--space-4); }
         .email-sample-panel .plain-preview { max-height: 160px; overflow: auto; }
         .email-sample-panel .email-preview-frame { min-height: 220px; max-height: 360px; }
+        .mail-stage-page { max-width: 1720px; margin: 0 auto; display: grid; gap: var(--space-4); }
+        .mail-stage-header { display: grid; grid-template-columns: minmax(280px, 1fr) auto; gap: var(--space-4); align-items: start; }
+        .mail-stage-header h1 { margin: 0 0 8px; font-size: 28px; }
+        .mail-stage-header p { margin: 0; color: var(--muted); }
+        .mail-stage-steps { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
+        .mail-stage-step {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            min-height: 42px;
+            padding: 7px 12px;
+            border: 1px solid transparent;
+            border-radius: var(--radius-md);
+            color: var(--muted);
+            background: transparent;
+            white-space: nowrap;
+        }
+        .mail-stage-step b {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            border-radius: 999px;
+            border: 1px solid var(--border-strong);
+            background: #fff;
+            color: var(--text);
+        }
+        .mail-stage-step small { color: var(--muted); }
+        .mail-stage-step.is-active { border-color: rgba(29,78,216,.45); background: #EFF6FF; color: var(--text); font-weight: 700; }
+        .mail-stage-step.is-active b { border-color: var(--primary); background: var(--primary); color: #fff; }
+        .mail-stage-step.is-done b { border-color: rgba(22,163,74,.25); background: var(--green-bg); color: var(--green); }
+        .mail-prepare-grid { display: grid; grid-template-columns: minmax(620px, 1.45fr) minmax(380px, .95fr); gap: var(--space-4); align-items: stretch; }
+        .mail-stage-card { padding: var(--space-4); box-shadow: var(--shadow-sm); }
+        .mail-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
+        .mail-card-head h2 { margin: 0 0 4px; font-size: var(--font-lg); }
+        .mail-card-head p { margin: 0; }
+        .prepare-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); margin-bottom: var(--space-4); }
+        .prepare-metric { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; align-items: center; min-height: 64px; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: #fff; }
+        .prepare-metric strong { font-size: 22px; line-height: 1; }
+        .prepare-metric span { color: var(--muted); }
+        .mail-select-all { flex: 0 0 auto; white-space: nowrap; }
+        .prepare-address-table-shell { box-shadow: inset -18px 0 18px -22px rgba(23,32,51,.35); }
+        .prepare-address-table { min-width: 720px; }
+        .prepare-address-table th:first-child, .prepare-address-table td:first-child,
+        .batch-review-table th:first-child, .batch-review-table td:first-child { width: 54px; text-align: center; }
+        .mail-params-card { align-self: stretch; }
+        .prepare-params-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+        .prepare-field-full { grid-column: 1 / -1; }
+        .prepare-params-grid .field-group { margin: 0; }
+        .prepare-sender-list { margin-top: var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--border); }
+        .mail-bottom-actionbar {
+            position: sticky;
+            bottom: 0;
+            z-index: 15;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: var(--space-4);
+            padding: var(--space-4);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            background: rgba(255,255,255,.96);
+            box-shadow: 0 -8px 24px rgba(15,23,42,.08);
+            backdrop-filter: blur(10px);
+        }
+        .mail-action-summary { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3); align-items: center; }
+        .mail-action-summary p { margin: 4px 0 0; color: var(--muted); }
+        .mail-action-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 42px;
+            height: 42px;
+            border-radius: 999px;
+            background: #EFF6FF;
+            color: var(--primary);
+            font-weight: 700;
+        }
+        .mail-stage-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: var(--space-4);
+            padding: var(--space-3) var(--space-4);
+            border: 1px solid rgba(29,78,216,.18);
+            border-radius: var(--radius-md);
+            background: #EFF6FF;
+            color: #102A56;
+        }
+        .mail-stage-toolbar strong { color: #0F3D91; }
+        .mail-stage-toolbar .button-row { flex: 0 0 auto; }
+        .mail-system-note { padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); background: #fff; }
+        .mail-system-note.is-ok { border-color: rgba(22,163,74,.25); background: var(--green-bg); color: #166534; }
+        .mail-system-note.is-warning { border-color: rgba(217,119,6,.25); background: var(--yellow-bg); color: #78350F; }
+        .batch-table-shell { box-shadow: inset -18px 0 18px -22px rgba(23,32,51,.35); }
+        .batch-review-table { min-width: 900px; }
+        .batch-review-table [data-mail-preview-row] { cursor: pointer; }
+        .batch-review-table [data-mail-preview-row].is-active { background: #EFF6FF; box-shadow: inset 3px 0 0 var(--primary); }
+        .batch-review-table [data-mail-preview-row]:focus-visible { outline: 2px solid rgba(29,78,216,.35); outline-offset: -2px; }
+        .mail-row-icon { color: var(--primary); font-weight: 700; }
+        .mail-preview-grid { display: grid; grid-template-columns: minmax(300px, .48fr) minmax(420px, 1fr); gap: var(--space-4); align-items: stretch; }
+        .mail-preview-meta { min-width: 0; display: grid; align-content: start; gap: var(--space-3); padding-right: var(--space-4); border-right: 1px solid var(--border); }
+        .mail-subject-box { display: grid; gap: 5px; padding-top: var(--space-3); border-top: 1px solid var(--border); }
+        .mail-details { border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff; overflow: hidden; }
+        .mail-details summary { cursor: pointer; padding: var(--space-3); color: var(--text); font-weight: 700; }
+        .mail-details .plain-preview, .mail-details p { margin: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+        .mail-preview-pane { min-width: 0; }
+        .mail-preview-pane .email-preview-frame { min-height: 360px; height: 100%; max-height: 560px; }
         .editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--space-4); align-items: start; }
         .editor-toolbar { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2); border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--surface-soft); }
         .editor-toolbar button { min-height: 34px; padding: 4px 9px; font-weight: 400; background: #fff; color: var(--text); border: 1px solid var(--border); }
@@ -786,9 +904,17 @@
             .queue-action-panel { align-items: stretch; flex-direction: column; }
             .queue-action-panel > .button-row { align-items: flex-start; flex-direction: column; justify-content: flex-end; row-gap: var(--space-2); }
             .queue-action-panel > .button-row .check-row { margin-bottom: var(--space-2); }
+            .batch-status-hero { grid-template-columns: 1fr; }
+            .batch-status-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
             .batch-action-panel { align-items: stretch; flex-direction: column; }
             .batch-action-panel > .button-row { align-items: stretch; flex-direction: column; }
             .mail-workflow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .mail-stage-header { grid-template-columns: 1fr; }
+            .mail-stage-steps { justify-content: flex-start; }
+            .mail-prepare-grid, .mail-preview-grid { grid-template-columns: 1fr; }
+            .mail-preview-meta { padding-right: 0; padding-bottom: var(--space-3); border-right: 0; border-bottom: 1px solid var(--border); }
+            .mail-stage-toolbar, .mail-bottom-actionbar { align-items: stretch; flex-direction: column; }
+            .mail-stage-toolbar .button-row, .mail-bottom-actionbar .button-row { justify-content: flex-start; }
         }
         @media (max-width: 640px) {
             main { padding: var(--space-4); }
@@ -801,9 +927,48 @@
             .communication-log-filters { margin: var(--space-3) 0; }
             .queue-dashboard { grid-template-columns: 1fr 1fr; }
             .mail-workflow { grid-template-columns: 1fr; }
+            .mail-stage-header h1 { font-size: 24px; }
+            .mail-stage-steps { display: grid; grid-template-columns: 1fr 1fr; }
+            .mail-stage-step { min-height: 38px; padding: 6px 8px; white-space: normal; }
+            .prepare-metrics { grid-template-columns: 1fr; }
+            .prepare-params-grid { grid-template-columns: 1fr; }
+            .prepare-address-table-shell, .batch-table-shell { box-shadow: none; }
+            .prepare-address-table, .batch-review-table { min-width: 0; }
+            .prepare-address-table thead, .batch-review-table thead { display: none; }
+            .prepare-address-table, .prepare-address-table tbody, .prepare-address-table tr,
+            .prepare-address-table td, .batch-review-table, .batch-review-table tbody,
+            .batch-review-table tr, .batch-review-table td { display: block; width: 100%; }
+            .prepare-address-table th:first-child, .prepare-address-table td:first-child,
+            .batch-review-table th:first-child, .batch-review-table td:first-child { width: 100%; text-align: left; }
+            .prepare-address-table tr, .batch-review-table tr {
+                margin-bottom: var(--space-3);
+                border: 1px solid var(--border);
+                border-radius: var(--radius-md);
+                background: #fff;
+                overflow: hidden;
+            }
+            .prepare-address-table td, .batch-review-table td {
+                display: grid;
+                grid-template-columns: minmax(96px, .42fr) minmax(0, 1fr);
+                gap: var(--space-2);
+                align-items: start;
+                min-height: 34px;
+                padding: 8px 10px;
+                border-bottom: 1px solid var(--border);
+                text-align: left;
+            }
+            .prepare-address-table td:last-child, .batch-review-table td:last-child { border-bottom: 0; }
+            .prepare-address-table td::before, .batch-review-table td::before {
+                content: attr(data-label);
+                color: var(--muted);
+                font-weight: 700;
+            }
+            .mail-bottom-actionbar .button-row, .mail-stage-toolbar .button-row { flex-direction: column; align-items: stretch; }
+            .mail-bottom-actionbar .button, .mail-stage-toolbar .button { width: 100%; }
             .queue-action-panel { align-items: stretch; flex-direction: column; }
             .queue-action-panel .button-row { align-items: stretch; }
             .queue-action-panel .check-row { width: max-content; max-width: 100%; }
+            .batch-status-grid { grid-template-columns: 1fr 1fr; }
             .status-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
             .status-summary-pill { min-height: 60px; padding: 8px 10px; }
             .status-summary-pill strong { font-size: 20px; }
@@ -896,6 +1061,7 @@
             .quick-actions .button { width: 100%; }
             .status-summary-strip { grid-template-columns: 1fr; }
             .queue-dashboard { grid-template-columns: 1fr; }
+            .batch-status-grid { grid-template-columns: 1fr; }
         }
     </style>
 </head>

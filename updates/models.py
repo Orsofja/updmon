@@ -245,6 +245,8 @@ class UserActionLog(TimeStampedModel):
         EMAIL_SUBMITTED = "email_submitted", "Письмо обработано backend"
         EMAIL_FAILED = "email_failed", "Ошибка письма"
         EMAIL_RETRIED = "email_retried", "Повтор письма"
+        EMAIL_HELD = "email_held", "Письмо отложено"
+        EMAIL_RESUMED = "email_resumed", "Отложенное письмо возобновлено"
         EMAIL_LIMIT_BLOCKED = "email_limit_blocked", "Письмо заблокировано лимитом"
         EMAIL_EMERGENCY_STOP = "email_emergency_stop", "Аварийная остановка почты"
         EMAIL_DELIVERY_EVENT = "email_delivery_event", "Событие доставки письма"
@@ -572,6 +574,7 @@ class OutgoingEmail(TimeStampedModel):
         DELIVERED = "delivered", "Доставлено"
         TEMPORARY_FAILED = "temporary_failed", "Временная ошибка"
         PERMANENT_FAILED = "permanent_failed", "Постоянная ошибка"
+        HELD = "held", "Отложено"
         CANCELLED = "cancelled", "Отменено"
         SUPPRESSED = "suppressed", "Заблокировано"
 
@@ -612,6 +615,7 @@ class OutgoingEmail(TimeStampedModel):
         Status.DELIVERED,
         Status.TEMPORARY_FAILED,
         Status.PERMANENT_FAILED,
+        Status.HELD,
         Status.CANCELLED,
         Status.SUPPRESSED,
     }
@@ -647,6 +651,9 @@ class OutgoingEmail(TimeStampedModel):
     confirmed_at = models.DateTimeField("подтверждено", null=True, blank=True)
     confirmed_fingerprint = models.CharField("fingerprint подтверждения", max_length=64, blank=True)
     queued_at = models.DateTimeField("поставлено в очередь", null=True, blank=True)
+    held_from_status = models.CharField("статус до отложения", max_length=32, blank=True)
+    held_at = models.DateTimeField("отложено", null=True, blank=True)
+    held_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="+", on_delete=models.SET_NULL)
     submitted_at = models.DateTimeField("передано SMTP", null=True, blank=True)
     last_error = models.TextField("последняя ошибка", blank=True)
 
@@ -667,6 +674,8 @@ class OutgoingEmail(TimeStampedModel):
             ("prepare_email", "Can prepare email previews"),
             ("queue_test_email", "Can put confirmed email into test queue"),
             ("retry_test_email", "Can retry test email"),
+            ("hold_email_sending", "Can hold email sending"),
+            ("resume_held_email", "Can resume held email sending"),
             ("download_test_email_file", "Can download test email file"),
             ("lift_email_suppression", "Can lift suppressed email address"),
         ]
@@ -716,6 +725,31 @@ class OutgoingEmail(TimeStampedModel):
     @property
     def is_recipient_suppressed(self) -> bool:
         return EmailSuppression.objects.filter(recipient_email=(self.recipient_email or "").strip().lower(), is_active=True).exists()
+
+    @property
+    def can_be_held(self) -> bool:
+        return self.status in {
+            self.Status.PREVIEWED,
+            self.Status.CONFIRMED,
+            self.Status.QUEUED,
+            self.Status.TEMPORARY_FAILED,
+            self.Status.SUBMISSION_UNKNOWN,
+        }
+
+    @property
+    def can_be_resumed(self) -> bool:
+        return self.status == self.Status.HELD
+
+    @property
+    def can_be_cancelled(self) -> bool:
+        return self.status in {
+            self.Status.DRAFT,
+            self.Status.PREVIEWED,
+            self.Status.CONFIRMED,
+            self.Status.QUEUED,
+            self.Status.TEMPORARY_FAILED,
+            self.Status.HELD,
+        }
 
     @property
     def delivery_status_label(self) -> str:
@@ -772,8 +806,15 @@ class OutgoingEmail(TimeStampedModel):
             self.confirmed_fingerprint = snapshot_fingerprint(self)
         elif new_status == self.Status.QUEUED:
             self.queued_at = now
+        elif new_status == self.Status.HELD:
+            self.held_at = self.held_at or now
+            self.queued_at = None
         elif new_status == self.Status.SUBMITTED:
             self.submitted_at = now
+        if self.status == self.Status.HELD and new_status != self.Status.HELD:
+            self.held_from_status = ""
+            self.held_at = None
+            self.held_by = None
         self.status = new_status
         self.save()
 
