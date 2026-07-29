@@ -54,7 +54,7 @@
                 <input class="variable-search" type="search" placeholder="Найти переменную..." data-variable-search aria-label="Найти переменную">
             </div>
             <div class="variable-chip-list" aria-label="Часто используемые переменные">
-                {% for item in variables|slice:":10" %}
+                {% for item in variables|slice:":12" %}
                     <button class="variable-chip" type="button" data-variable-row data-variable-name="{{ item.name|lower }}" data-variable-token="{{ item.variable }}" data-insert-variable="{% templatetag openvariable %} {{ item.variable }} {% templatetag closevariable %}" title="{{ item.description }}">
                         {{ item.name }} <strong>+</strong>
                     </button>

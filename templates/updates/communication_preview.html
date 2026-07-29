@@ -33,8 +33,9 @@
             {% endif %}
         </div>
         <div class="button-row">
+            <a class="button secondary" href="{% url 'communication_sending_dashboard' %}">Управление отправкой</a>
             <a class="button secondary" href="{% url 'communication_email_list' %}?batch={{ batch.pk }}">Статус отправки</a>
-            <a class="button secondary" href="{% url 'communication_email_list' %}">Общий журнал</a>
+            <a class="button secondary" href="{% url 'communication_email_list' %}">Общий журнал событий</a>
             <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
         </div>
     </div>

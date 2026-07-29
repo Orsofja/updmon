@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+
+{% block title %}Управление отправкой{% endblock %}
+
+{% block content %}
+<div class="mail-stage-page sending-dashboard-page">
+    <div class="mail-stage-header">
+        <div>
+            <h1>Управление отправкой</h1>
+            <p>Здесь видно, какие письма уже готовы, что ждёт отправки, что доставлено и что требует внимания. Сама отправка не запускается без отдельного действия.</p>
+        </div>
+        <div class="button-row">
+            <a class="button secondary" href="{% url 'communication_email_list' %}">Журнал событий писем</a>
+            <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
+        </div>
+    </div>
+
+    <section class="panel sending-hero {% if queue_summary.emergency_stop %}is-stopped{% elif not queue_summary.sending_enabled %}is-paused{% else %}is-ready{% endif %}">
+        <div>
+            <span class="muted">Текущее состояние</span>
+            <h2>{{ queue_summary.worker_label }}</h2>
+            {% if queue_summary.worker_warning %}
+                <p>{{ queue_summary.worker_warning }}</p>
+            {% else %}
+                <p>Подтверждённые письма можно ставить на отправку. Доставка подтверждается только отдельным событием.</p>
+            {% endif %}
+        </div>
+        <div class="sending-switches">
+            <span class="badge {% if queue_summary.sending_enabled %}badge-green{% else %}badge-muted{% endif %}">Отправка {% if queue_summary.sending_enabled %}включена{% else %}выключена{% endif %}</span>
+            <span class="badge {% if queue_summary.emergency_stop %}badge-red{% else %}badge-green{% endif %}">Аварийная остановка {% if queue_summary.emergency_stop %}включена{% else %}снята{% endif %}</span>
+            <span class="badge badge-muted">{{ queue_summary.backend_mode }}</span>
+        </div>
+    </section>
+
+    <div class="sending-summary-grid">
+        <a class="sending-summary-card is-action" href="{% url 'communication_email_list' %}?status=confirmed">
+            <span>Готово к постановке</span>
+            <strong>{{ queue_summary.confirmed_count }}</strong>
+            <small>подтверждено пользователем</small>
+        </a>
+        <a class="sending-summary-card" href="{% url 'communication_email_list' %}?status=queued">
+            <span>Ожидает отправки</span>
+            <strong>{{ queue_summary.queued_count }}</strong>
+            <small>ещё не взято обработкой</small>
+        </a>
+        <a class="sending-summary-card" href="{% url 'communication_email_list' %}?status=sending">
+            <span>Сейчас обрабатывается</span>
+            <strong>{{ queue_summary.sending_count }}</strong>
+            <small>активная передача</small>
+        </a>
+        <a class="sending-summary-card" href="{% url 'communication_email_list' %}?status=submitted">
+            <span>Передано SMTP</span>
+            <strong>{{ queue_summary.submitted_count }}</strong>
+            <small>это ещё не доставка</small>
+        </a>
+        <a class="sending-summary-card" href="{% url 'communication_email_list' %}?status=held">
+            <span>Отложено</span>
+            <strong>{{ queue_summary.held_count }}</strong>
+            <small>ждёт ручного возобновления</small>
+        </a>
+        <a class="sending-summary-card is-warning" href="{% url 'communication_email_list' %}?status=temporary_failed">
+            <span>Требует внимания</span>
+            <strong>{{ queue_summary.failed_count }}</strong>
+            <small>ошибки, риск дубля, проверка</small>
+        </a>
+    </div>
+
+    <section class="panel sending-next-panel">
+        <div>
+            <span class="muted">Рекомендуемое действие</span>
+            <h2>{{ queue_summary.next_step_label }}</h2>
+            <p>{{ queue_summary.next_step_detail }}</p>
+        </div>
+        <div class="button-row">
+            {% if queue_summary.confirmed_count %}
+                <a class="button primary" href="{% url 'communication_email_list' %}?status=confirmed">Выбрать подтверждённые</a>
+            {% endif %}
+            {% if queue_summary.held_count %}
+                <a class="button secondary" href="{% url 'communication_email_list' %}?status=held">Открыть отложенные</a>
+            {% endif %}
+            {% if queue_summary.failed_count %}
+                <a class="button secondary" href="{% url 'communication_email_list' %}?status=temporary_failed">Разобрать проблемы</a>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="panel sending-action-panel">
+        <div class="mail-card-head">
+            <div>
+                <h2>Что требует действия</h2>
+                <p class="muted">Короткий список подготовок, где есть понятный следующий шаг.</p>
+            </div>
+        </div>
+        <div class="sending-action-list">
+            {% for batch in actionable_batches %}
+                <a class="sending-action-item" href="{{ batch.action_url }}">
+                    <span>
+                        <strong>Подготовка #{{ batch.pk }}</strong>
+                        <small>{{ batch.last_email_at|date:"d.m.Y H:i" }} · {{ batch.created_by.username|default:"-" }}</small>
+                    </span>
+                    <span class="sending-action-meta">
+                        <b>{{ batch.action_label }}</b>
+                        <small>{{ batch.action_detail }}</small>
+                    </span>
+                </a>
+            {% empty %}
+                <div class="sending-empty-note">Сейчас нет подготовок, которые требуют действия.</div>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section class="panel sending-batches-panel">
+        <div class="mail-card-head">
+            <div>
+                <h2>Последние подготовки</h2>
+                <p class="muted">Откройте конкретную подготовку, чтобы проверить её путь, подтвердить письма или увидеть доставку. В карточку клиента попадёт только итоговый доставленный контакт.</p>
+            </div>
+        </div>
+
+        <div class="table-scroll">
+            <table class="data-table compact-table sending-batches-table">
+                <thead>
+                    <tr>
+                        <th>Подготовка</th>
+                        <th>Автор</th>
+                        <th>Всего</th>
+                        <th>Проверка</th>
+                        <th>Подтверждено</th>
+                        <th>На отправке</th>
+                        <th>SMTP</th>
+                        <th>Доставлено</th>
+                        <th>Отложено</th>
+                        <th>Внимание</th>
+                        <th>Действия</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for batch in recent_batches %}
+                        <tr>
+                            <td>
+                                <strong>#{{ batch.pk }}</strong><br>
+                                <span class="muted">{{ batch.last_email_at|date:"d.m.Y H:i" }}</span>
+                            </td>
+                            <td>{{ batch.created_by.username|default:"-" }}</td>
+                            <td>{{ batch.total_emails }}</td>
+                            <td>{{ batch.previewed_count }}</td>
+                            <td>{{ batch.confirmed_count }}</td>
+                            <td>{{ batch.queued_count|add:batch.sending_count }}</td>
+                            <td>{{ batch.submitted_count }}</td>
+                            <td>{{ batch.delivered_count }}</td>
+                            <td>{{ batch.held_count }}</td>
+                            <td>{{ batch.attention_count }}</td>
+                            <td>
+                                <div class="button-row">
+                                    <a class="button secondary compact" href="{% url 'communication_preview_batch' batch.pk %}">Подготовка</a>
+                                    <a class="button secondary compact" href="{% url 'communication_email_list' %}?batch={{ batch.pk }}">Статус отправки</a>
+                                </div>
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="11">Подготовленных писем пока нет.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
+{% endblock %}

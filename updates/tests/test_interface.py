@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 from openpyxl import load_workbook
 
-from updates.models import ClientChangeLog, ClientDistribution, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, UpdateEvent, UserActionLog, XmlImport
+from updates.models import ClientChangeLog, ClientDistribution, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, UpdateEvent, UserActionLog, XmlImport
 from updates.tests.test_xml_import import xml_bytes
 
 
@@ -200,6 +200,61 @@ class InterfaceTests(TestCase):
         self.assertContains(response, "Staff action")
         self.assertContains(response, "Other action")
         self.assertContains(response, "Пользователь")
+        self.assertContains(response, "Журнал событий писем")
+
+    def test_sidebar_names_operational_and_technical_mail_logs(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Журнал событий")
+        self.assertContains(response, "Технический журнал писем")
+
+    def test_sidebar_hides_technical_mail_log_for_regular_user(self):
+        self.client.login(username="tester", password="password")
+
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Журнал событий")
+        self.assertNotContains(response, "Технический журнал писем")
+
+    def test_action_log_hides_technical_email_steps_but_shows_delivered_contact(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        distribution = ClientDistribution.objects.create(distr_no="9044", client_title="Mail Action Client")
+        UserActionLog.objects.create(
+            actor=self.user,
+            distribution=distribution,
+            action_type=UserActionLog.ActionType.EMAIL_CONFIRMED,
+            title="Письмо подтверждено",
+        )
+        UserActionLog.objects.create(
+            actor=self.user,
+            distribution=distribution,
+            action_type=UserActionLog.ActionType.EMAIL_DELIVERY_EVENT,
+            title="Доставлено: ma***@*** · Мягкое напоминание",
+            metadata={"event_type": "delivered", "delivery_status": OutgoingEmail.DeliveryStatus.DELIVERED},
+        )
+        UserActionLog.objects.create(
+            actor=self.user,
+            distribution=distribution,
+            action_type=UserActionLog.ActionType.EMAIL_DELIVERY_EVENT,
+            title="Получено событие доставки письма",
+            metadata={"event_type": "deferred", "delivery_status": OutgoingEmail.DeliveryStatus.DELAYED},
+        )
+
+        self.client.login(username="tester", password="password")
+        response = self.client.get(reverse("action_log"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Доставлено: ma***@*** · Мягкое напоминание")
+        self.assertNotContains(response, "Письмо подтверждено")
+        self.assertNotContains(response, "Получено событие доставки письма")
+        self.assertNotContains(response, "Письмо подтверждено</option>")
 
     def test_client_card_shows_distribution_action_log_for_all_users(self):
         other_user = get_user_model().objects.create_user(username="other", password="password")
@@ -219,6 +274,7 @@ class InterfaceTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Журнал действий по клиенту")
+        self.assertContains(response, "По письмам фиксируется только итоговый контакт")
         self.assertContains(response, "Напоминание о необходимости сделать обновление")
         self.assertContains(response, "other")
 

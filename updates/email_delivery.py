@@ -61,6 +61,12 @@ FAILURE_STATUSES = {
 }
 
 
+def delivered_action_title(email: OutgoingEmail) -> str:
+    template = email.template_version.template if email.template_version_id and email.template_version else None
+    template_kind = template.get_kind_display() if template else "Письмо"
+    return f"Доставлено: {email.masked_recipient_email} · {template_kind}"
+
+
 @dataclass(frozen=True)
 class NormalizedDeliveryEvent:
     provider: str
@@ -217,12 +223,22 @@ def process_delivery_event(event: NormalizedDeliveryEvent) -> tuple[EmailDeliver
                         "details": event.reason,
                     },
                 )
+            action_title = "Получено событие доставки письма"
+            if event_type == "delivered" and delivery_status == OutgoingEmail.DeliveryStatus.DELIVERED:
+                action_title = delivered_action_title(email)
             log_user_action(
                 action_type=UserActionLog.ActionType.EMAIL_DELIVERY_EVENT,
-                title="Получено событие доставки письма",
+                title=action_title,
                 distribution=email.distribution,
                 description=event.reason,
-                metadata={"email_id": email.pk, "event_type": event_type, "delivery_status": delivery_status, "requires_review": requires_review},
+                metadata={
+                    "email_id": email.pk,
+                    "event_type": event_type,
+                    "delivery_status": delivery_status,
+                    "requires_review": requires_review,
+                    "recipient": email.masked_recipient_email,
+                    "template_kind": email.template_version.template.kind if email.template_version_id and email.template_version else "",
+                },
             )
         return delivery_event, True
 

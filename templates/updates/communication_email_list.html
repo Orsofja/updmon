@@ -1,23 +1,24 @@
 {% extends "base.html" %}
 {% load sort_links %}
 
-{% block title %}{% if selected_batch %}Статус отправки подготовки #{{ selected_batch.pk }}{% else %}Журнал писем{% endif %}{% endblock %}
+{% block title %}{% if selected_batch %}Статус отправки подготовки #{{ selected_batch.pk }}{% else %}Журнал событий писем{% endif %}{% endblock %}
 
 {% block content %}
 <div class="section-title communication-log-head">
     <div>
-        <h1>{% if selected_batch %}Статус отправки подготовки #{{ selected_batch.pk }}{% else %}Журнал писем{% endif %}</h1>
+        <h1>{% if selected_batch %}Статус отправки подготовки #{{ selected_batch.pk }}{% else %}Журнал событий писем{% endif %}</h1>
         {% if selected_batch %}
             <p class="page-subtitle">Здесь видно, что уже подтверждено, поставлено на отправку, принято SMTP-сервисом и доставлено по webhook-событиям.</p>
         {% else %}
-            <p class="page-subtitle">Подготовка к отправке, SMTP-передача и события доставки. Статус «Передано SMTP» означает принятие письма backend, а не подтверждённую доставку адресату.</p>
+            <p class="page-subtitle">Журнал событий подготовки, отправки и доставки писем. Для истории контактов по конкретному клиенту используйте карточку клиента.</p>
         {% endif %}
     </div>
     <div class="button-row">
         {% if selected_batch %}
             <a class="button secondary" href="{% url 'communication_preview_batch' selected_batch.pk %}">К подготовке #{{ selected_batch.pk }}</a>
-            <a class="button secondary" href="{% url 'communication_email_list' %}">Общий журнал</a>
+            <a class="button secondary" href="{% url 'communication_email_list' %}">Общий журнал событий</a>
         {% endif %}
+        <a class="button secondary" href="{% url 'communication_sending_dashboard' %}">Управление отправкой</a>
         <a class="button secondary" href="{% url 'distribution_list' %}">К дистрибутивам</a>
     </div>
 </div>
@@ -47,6 +48,7 @@
             <div class="batch-status-note">
                 <strong>Важно</strong>
                 <p>«Передано SMTP» означает, что сервис принял письмо. «Доставлено» появляется только после события доставки.</p>
+                <p>После доставки в карточке клиента фиксируется итоговый контакт: адрес и тип письма. Подготовка, подтверждение и постановка на отправку туда не попадают.</p>
             </div>
         </section>
 
@@ -112,7 +114,7 @@
     <div class="alert {% if queue_summary.worker_mode == 'stopped' %}error{% else %}warning{% endif %}">{{ queue_summary.worker_warning }}</div>
 {% endif %}
 
-<div class="filter-chips communication-log-filters" aria-label="{% if selected_batch %}Фильтры писем этой подготовки{% else %}Фильтры журнала писем{% endif %}">
+<div class="filter-chips communication-log-filters" aria-label="{% if selected_batch %}Фильтры писем этой подготовки{% else %}Фильтры журнала событий писем{% endif %}">
     <a class="chip {% if not status %}active{% endif %}" href="{% url 'communication_email_list' %}{% if selected_batch %}?batch={{ selected_batch.pk }}{% endif %}">Все</a>
     {% for value,label in status_choices %}
         <a class="chip {% if status == value %}active{% endif %}" href="{% url 'communication_email_list' %}?{% if selected_batch %}batch={{ selected_batch.pk }}&{% endif %}status={{ value }}">{{ label }} · {{ status_counts|get_item:value|default:0 }}</a>

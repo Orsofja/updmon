@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+
+{% block title %}Технический журнал писем{% endblock %}
+
+{% block content %}
+<div class="section-title">
+    <div>
+        <h1>Технический журнал писем</h1>
+        <p class="page-subtitle">Административный журнал SMTP-попыток и webhook-событий доставки. Он нужен для диагностики, а не для истории контактов по клиенту.</p>
+    </div>
+    <div class="button-row">
+        <a class="button secondary" href="{% url 'communication_email_list' %}">Журнал событий писем</a>
+        <a class="button secondary" href="{% url 'action_log' %}">Журнал действий</a>
+    </div>
+</div>
+
+<section class="panel">
+    <div class="mail-card-head">
+        <div>
+            <h2>SMTP-попытки</h2>
+            <p class="muted">Показываются очищенные технические сведения без секретов и полного содержимого письма.</p>
+        </div>
+    </div>
+    <div class="table-scroll">
+        <table class="data-table compact-table technical-mail-table">
+            <thead>
+                <tr>
+                    <th>Время</th>
+                    <th>Письмо</th>
+                    <th>Клиент</th>
+                    <th>Адрес</th>
+                    <th>Попытка</th>
+                    <th>Backend</th>
+                    <th>Результат</th>
+                    <th>SMTP code</th>
+                    <th>Ошибка</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for attempt in attempts %}
+                    <tr>
+                        <td class="nowrap">{{ attempt.updated_at|date:"d.m.Y H:i" }}</td>
+                        <td>#{{ attempt.email_id }}</td>
+                        <td>
+                            {% if attempt.email.distribution_id %}
+                                <a href="{% url 'distribution_detail' attempt.email.distribution_id %}">{{ attempt.email.distribution.client_title|default:"Без названия" }}</a>
+                                <span class="cell-note">Distr no. {{ attempt.email.distribution.distr_no }}</span>
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+                        <td>{{ attempt.email.masked_recipient_email }}</td>
+                        <td>{{ attempt.attempt_number }}</td>
+                        <td>{{ attempt.backend }}</td>
+                        <td>{{ attempt.get_result_display }}</td>
+                        <td>{{ attempt.smtp_response_code|default:"-" }}</td>
+                        <td>{{ attempt.sanitized_error|default:"-" }}</td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="9">SMTP-попыток пока нет.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="panel">
+    <div class="mail-card-head">
+        <div>
+            <h2>Webhook-события доставки</h2>
+            <p class="muted">Сопоставление выполняется по correlation token; альтернативные поля не используются для поиска письма.</p>
+        </div>
+    </div>
+    <div class="table-scroll">
+        <table class="data-table compact-table technical-mail-table">
+            <thead>
+                <tr>
+                    <th>Принято</th>
+                    <th>Событие</th>
+                    <th>Сопоставление</th>
+                    <th>Письмо</th>
+                    <th>Клиент</th>
+                    <th>Адрес</th>
+                    <th>Доставка</th>
+                    <th>Проверка</th>
+                    <th>Причина</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for event in delivery_events %}
+                    <tr>
+                        <td class="nowrap">{{ event.received_at|date:"d.m.Y H:i" }}</td>
+                        <td>{{ event.get_event_type_display }}</td>
+                        <td>{{ event.get_match_status_display }}</td>
+                        <td>{% if event.email_id %}#{{ event.email_id }}{% else %}-{% endif %}</td>
+                        <td>
+                            {% if event.email.distribution_id %}
+                                <a href="{% url 'distribution_detail' event.email.distribution_id %}">{{ event.email.distribution.client_title|default:"Без названия" }}</a>
+                                <span class="cell-note">Distr no. {{ event.email.distribution.distr_no }}</span>
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+                        <td>{% if event.email_id %}{{ event.email.masked_recipient_email }}{% else %}-{% endif %}</td>
+                        <td>{{ event.get_delivery_status_display }}</td>
+                        <td>{% if event.requires_review %}<span class="badge badge-yellow">Требует проверки</span>{% else %}-{% endif %}</td>
+                        <td>{{ event.reason|default:"-" }}</td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="9">Webhook-событий пока нет.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

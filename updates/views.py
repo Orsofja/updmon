@@ -44,7 +44,7 @@ from .email_preparation import (
 from .email_queue import MailQueueError, queue_confirmed_emails, retry_email
 from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, EmailTemplateDraftForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdateDigestDraftForm, UpdatePackageUploadForm, XmlImportForm
 from .importers import import_xml_content
-from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateDigestVersion, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailDeliveryEvent, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateDigestVersion, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity, calculate_regularity_from_dates
 from .status_engine import get_update_status, restore_distribution, status_interval_labels, update_status_from_latest_event
 from .update_packages import PackageValidationError, activate_package, active_email_package, create_attachment_snapshot, create_update_package_from_uploads, package_manifest, revoke_package, sha256_file
@@ -743,6 +743,18 @@ TEMPLATE_VARIABLE_INFO = [
         "variable": "distribution_no",
         "description": "Номер сопровождаемого дистрибутива.",
         "example": "1445",
+    },
+    {
+        "name": "Папка RECEIVE",
+        "variable": "receive_path",
+        "description": "Путь, куда клиенту нужно скопировать файлы .ANS.",
+        "example": r"C:\Baltikon\RECEIVE",
+    },
+    {
+        "name": "Путь установки",
+        "variable": "installation_path",
+        "description": "Подтвержденный путь установки для конкретного Distr no.",
+        "example": r"C:\Baltikon",
     },
     {
         "name": "Последнее обновление",
@@ -1834,6 +1846,45 @@ def communication_email_queryset_for_user(user):
     return queryset.filter(distribution__curator_code=curator.code)
 
 
+EMAIL_ACTION_LOG_TECHNICAL_TYPES = [
+    UserActionLog.ActionType.EMAIL_DRAFT_CREATED,
+    UserActionLog.ActionType.EMAIL_PREVIEWED,
+    UserActionLog.ActionType.EMAIL_CONFIRMED,
+    UserActionLog.ActionType.EMAIL_QUEUED,
+    UserActionLog.ActionType.EMAIL_WORKER_CLAIMED,
+    UserActionLog.ActionType.EMAIL_SUBMITTED,
+    UserActionLog.ActionType.EMAIL_FAILED,
+    UserActionLog.ActionType.EMAIL_RETRIED,
+    UserActionLog.ActionType.EMAIL_HELD,
+    UserActionLog.ActionType.EMAIL_RESUMED,
+    UserActionLog.ActionType.EMAIL_LIMIT_BLOCKED,
+    UserActionLog.ActionType.EMAIL_EMERGENCY_STOP,
+    UserActionLog.ActionType.EMAIL_SUPPRESSION_CHANGED,
+]
+
+
+def business_action_log_queryset(queryset):
+    return queryset.exclude(action_type__in=EMAIL_ACTION_LOG_TECHNICAL_TYPES).filter(
+        models.Q(
+            action_type=UserActionLog.ActionType.EMAIL_DELIVERY_EVENT,
+            metadata__event_type="delivered",
+            metadata__delivery_status=OutgoingEmail.DeliveryStatus.DELIVERED,
+        )
+        | ~models.Q(action_type=UserActionLog.ActionType.EMAIL_DELIVERY_EVENT)
+    )
+
+
+def business_action_type_choices():
+    hidden = set(EMAIL_ACTION_LOG_TECHNICAL_TYPES)
+    return [(value, label) for value, label in UserActionLog.ActionType.choices if value not in hidden]
+
+
+def require_staff_user(user) -> bool:
+    if user.is_authenticated and (user.is_staff or user.is_superuser):
+        return True
+    raise PermissionDenied("Нет доступа к техническому журналу писем.")
+
+
 def communication_queue_summary(queryset):
     status_counts = dict(queryset.values_list("status").annotate(total=Count("id")))
     delivery_counts = dict(queryset.values_list("delivery_status").annotate(total=Count("id")))
@@ -1922,6 +1973,78 @@ def communication_queue_summary(queryset):
 
 
 @login_required
+def communication_sending_dashboard(request):
+    queryset = communication_email_queryset_for_user(request.user)
+    queue_summary = communication_queue_summary(queryset)
+    recent_batches = list(
+        EmailPreparationBatch.objects.filter(emails__in=queryset)
+        .annotate(
+            total_emails=Count("emails", filter=models.Q(emails__in=queryset)),
+            previewed_count=Count("emails", filter=models.Q(emails__in=queryset, emails__status=OutgoingEmail.Status.PREVIEWED)),
+            confirmed_count=Count("emails", filter=models.Q(emails__in=queryset, emails__status=OutgoingEmail.Status.CONFIRMED)),
+            queued_count=Count("emails", filter=models.Q(emails__in=queryset, emails__status=OutgoingEmail.Status.QUEUED)),
+            sending_count=Count("emails", filter=models.Q(emails__in=queryset, emails__status=OutgoingEmail.Status.SENDING)),
+            submitted_count=Count("emails", filter=models.Q(emails__in=queryset, emails__status=OutgoingEmail.Status.SUBMITTED)),
+            delivered_count=Count("emails", filter=models.Q(emails__in=queryset, emails__delivery_status=OutgoingEmail.DeliveryStatus.DELIVERED)),
+            held_count=Count("emails", filter=models.Q(emails__in=queryset, emails__status=OutgoingEmail.Status.HELD)),
+            cancelled_count=Count("emails", filter=models.Q(emails__in=queryset, emails__status=OutgoingEmail.Status.CANCELLED)),
+            attention_count=Count(
+                "emails",
+                filter=models.Q(
+                    emails__in=queryset,
+                    emails__status__in=[
+                        OutgoingEmail.Status.TEMPORARY_FAILED,
+                        OutgoingEmail.Status.PERMANENT_FAILED,
+                        OutgoingEmail.Status.SUBMISSION_UNKNOWN,
+                    ],
+                )
+                | models.Q(emails__in=queryset, emails__delivery_requires_review=True),
+            ),
+            last_email_at=Max("emails__updated_at", filter=models.Q(emails__in=queryset)),
+        )
+        .filter(total_emails__gt=0)
+        .select_related("created_by")
+        .order_by("-last_email_at", "-id")[:8]
+    )
+    actionable_batches = []
+    for batch in recent_batches:
+        action_url = reverse("communication_email_list") + "?" + urlencode({"batch": batch.pk})
+        if batch.previewed_count:
+            batch.action_label = "Проверить письма"
+            batch.action_detail = f"{batch.previewed_count} к подтверждению"
+            batch.action_url = reverse("communication_preview_batch", args=[batch.pk])
+        elif batch.confirmed_count:
+            batch.action_label = "Поставить на отправку"
+            batch.action_detail = f"{batch.confirmed_count} подтверждено"
+            batch.action_url = action_url + "&" + urlencode({"status": OutgoingEmail.Status.CONFIRMED})
+        elif batch.held_count:
+            batch.action_label = "Открыть отложенные"
+            batch.action_detail = f"{batch.held_count} отложено"
+            batch.action_url = action_url + "&" + urlencode({"status": OutgoingEmail.Status.HELD})
+        elif batch.attention_count:
+            batch.action_label = "Разобрать проблему"
+            batch.action_detail = f"{batch.attention_count} требует внимания"
+            batch.action_url = action_url
+        else:
+            continue
+        actionable_batches.append(batch)
+    return render(
+        request,
+        "updates/communication_sending_dashboard.html",
+        {
+            "queue_summary": queue_summary,
+            "recent_batches": recent_batches,
+            "actionable_batches": actionable_batches,
+            "can_queue_emails": request.user.is_superuser or request.user.has_perm("updates.queue_test_email"),
+            "can_hold_emails": can_hold_email(request.user),
+            "can_resume_emails": can_resume_held_email(request.user),
+            "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
+            "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,
+        },
+    )
+
+
+@login_required
 def communication_email_list(request):
     status = request.GET.get("status", "")
     batch_param = (request.GET.get("batch") or "").strip()
@@ -1968,6 +2091,27 @@ def communication_email_list(request):
             "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
             "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
             "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,
+        },
+    )
+
+
+@login_required
+@user_passes_test(require_staff_user)
+def communication_technical_log(request):
+    attempts = (
+        EmailSendAttempt.objects.select_related("email", "email__distribution", "email__template_version__template")
+        .order_by("-updated_at", "-id")[:80]
+    )
+    delivery_events = (
+        EmailDeliveryEvent.objects.select_related("email", "email__distribution", "email__template_version__template")
+        .order_by("-received_at", "-id")[:80]
+    )
+    return render(
+        request,
+        "updates/communication_technical_log.html",
+        {
+            "attempts": attempts,
+            "delivery_events": delivery_events,
         },
     )
 
@@ -2469,7 +2613,7 @@ def distribution_detail(request, pk):
         "xml_imports": XmlImport.objects.filter(xml_distr_no=distribution.distr_no).order_by("-imported_at")[:50],
         "presence": distribution.presence_history.all()[:50],
         "change_log": distribution.change_log.select_related("changed_by")[:50],
-        "action_log": distribution.action_logs.select_related("actor")[:50],
+        "action_log": business_action_log_queryset(distribution.action_logs.select_related("actor"))[:50],
         "merged_distribution_candidates": merged_distribution_candidates_for(distribution),
         "email_items": email_items(distribution.email),
         "phone_items": split_contact_values(distribution.phone),
@@ -2775,7 +2919,7 @@ def import_log(request):
 
 @login_required
 def action_log(request):
-    queryset = UserActionLog.objects.select_related("actor", "distribution").order_by("-created_at")
+    queryset = business_action_log_queryset(UserActionLog.objects.select_related("actor", "distribution")).order_by("-created_at")
     users = get_user_model().objects.filter(action_logs__isnull=False).distinct().order_by("username")
     selected_user = request.GET.get("user", "")
     selected_action = request.GET.get("action", "")
@@ -2799,7 +2943,7 @@ def action_log(request):
             "users": users,
             "selected_user": selected_user,
             "selected_action": selected_action,
-            "action_types": UserActionLog.ActionType.choices,
+            "action_types": business_action_type_choices(),
             "can_filter_users": request.user.is_staff or request.user.is_superuser,
         },
     )

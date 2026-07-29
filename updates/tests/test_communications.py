@@ -1689,6 +1689,8 @@ class EmailTemplateManagementUITests(TestCase):
         self.assertContains(response, 'class="template-editor-bar"')
         self.assertContains(response, 'class="template-settings-grid"')
         self.assertContains(response, 'class="variable-chip-list"')
+        self.assertContains(response, "{{ receive_path }}")
+        self.assertContains(response, "{{ installation_path }}")
         self.assertContains(response, 'data-template-tab="html"')
         self.assertContains(response, 'data-template-tab="text"')
         self.assertContains(response, 'data-template-preview-frame')
@@ -2186,6 +2188,8 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, f'{reverse("communication_email_list")}?batch={email.preparation_batch_id}')
         self.assertContains(response, "Статус отправки")
+        self.assertContains(response, reverse("communication_sending_dashboard"))
+        self.assertContains(response, "Управление отправкой")
 
     def test_email_log_filters_by_batch_and_preserves_status_filter(self):
         first_batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
@@ -2200,7 +2204,8 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertEqual(response.context["selected_batch"], first_batch)
         self.assertContains(response, f"Статус отправки подготовки #{first_batch.pk}")
         self.assertContains(response, "К подготовке #")
-        self.assertContains(response, "Общий журнал")
+        self.assertContains(response, "Общий журнал событий")
+        self.assertContains(response, "Управление отправкой")
         self.assertContains(response, first_email.masked_recipient_email)
         self.assertNotContains(response, second_email.masked_recipient_email)
         self.assertContains(response, f"?batch={first_batch.pk}&status=confirmed")
@@ -2223,6 +2228,7 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertContains(response, "Следующий шаг")
         self.assertContains(response, "Поставить подтверждённые письма на отправку")
         self.assertContains(response, "«Передано SMTP» означает, что сервис принял письмо")
+        self.assertContains(response, "После доставки в карточке клиента фиксируется итоговый контакт")
         self.assertContains(response, "Доставлено")
         self.assertEqual(response.context["queue_summary"]["total_count"], 2)
         self.assertEqual(response.context["queue_summary"]["confirmed_count"], 1)
@@ -2230,6 +2236,58 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertEqual(response.context["queue_summary"]["delivered_count"], 1)
         self.assertContains(response, confirmed.masked_recipient_email)
         self.assertContains(response, delivered.masked_recipient_email)
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="smtp", MAIL_EMERGENCY_STOP=True)
+    def test_sending_dashboard_shows_safe_operator_overview(self):
+        batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        confirmed = self.make_confirmed(batch=batch, recipient_email="first@example.com")
+        queued = self.make_confirmed(batch=batch, recipient_email="second@example.com")
+        queued.transition_to(OutgoingEmail.Status.QUEUED, actor=self.curator_user)
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_sending_dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Управление отправкой")
+        self.assertContains(response, "Текущее состояние")
+        self.assertContains(response, "Аварийная остановка")
+        self.assertContains(response, "Готово к постановке")
+        self.assertContains(response, "Ожидает отправки")
+        self.assertContains(response, "Последние подготовки")
+        self.assertContains(response, "Что требует действия")
+        self.assertContains(response, "В карточку клиента попадёт только итоговый доставленный контакт")
+        self.assertContains(response, "Поставить на отправку")
+        self.assertContains(response, f"#{batch.pk}")
+        self.assertContains(response, f'batch={batch.pk}&amp;status=confirmed')
+        self.assertContains(response, reverse("communication_email_list") + "?status=confirmed")
+        self.assertNotContains(response, ">Worker<")
+        self.assertEqual(response.context["queue_summary"]["confirmed_count"], 1)
+        self.assertEqual(response.context["queue_summary"]["queued_count"], 1)
+        self.assertEqual(len(response.context["actionable_batches"]), 1)
+        self.assertContains(response, "Журнал событий писем")
+        self.assertNotContains(response, confirmed.recipient_email)
+
+    def test_sending_dashboard_does_not_expose_other_curator_batches(self):
+        own_batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
+        other_batch = EmailPreparationBatch.objects.create(created_by=self.admin_user)
+        self.make_confirmed(batch=own_batch, recipient_email="own@example.com")
+        create_email_draft(
+            distribution=self.other,
+            recipient_email="other@example.com",
+            template_version=self.template_version,
+            digest_version=self.digest_version,
+            channel=self.channel,
+            created_by=self.admin_user,
+            preparation_batch=other_batch,
+        )
+        self.client.login(username="inna", password="password")
+
+        response = self.client.get(reverse("communication_sending_dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, f"#{own_batch.pk}")
+        self.assertNotContains(response, f"#{other_batch.pk}")
+        self.assertNotContains(response, "other@example.com")
 
     def test_email_log_batch_filter_does_not_expose_other_curator_batch(self):
         other_batch = EmailPreparationBatch.objects.create(created_by=self.admin_user)
@@ -3434,6 +3492,66 @@ class DeliveryEventTests(TestCase):
         email.refresh_from_db()
         self.assertEqual(EmailDeliveryEvent.objects.count(), 0)
         self.assertEqual(email.delivery_status, OutgoingEmail.DeliveryStatus.PENDING)
+
+    def test_client_action_log_shows_only_delivered_email_contact_summary(self):
+        email = self.make_submitted_email()
+        process_delivery_event(self.event(email, "delivered"))
+        UserActionLog.objects.create(
+            actor=self.curator_user,
+            distribution=self.own,
+            action_type=UserActionLog.ActionType.EMAIL_CONFIRMED,
+            title="Письмо подтверждено",
+        )
+        UserActionLog.objects.create(
+            actor=self.curator_user,
+            distribution=self.own,
+            action_type=UserActionLog.ActionType.EMAIL_DELIVERY_EVENT,
+            title="Получено событие доставки письма",
+            metadata={"event_type": "deferred", "delivery_status": OutgoingEmail.DeliveryStatus.DELAYED},
+        )
+        self.admin_user.is_superuser = True
+        self.admin_user.save(update_fields=["is_superuser"])
+        self.client.login(username="admin-delivery", password="password")
+
+        response = self.client.get(reverse("distribution_detail", args=[self.own.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, f"Доставлено: {email.masked_recipient_email} · Мягкое напоминание")
+        self.assertNotContains(response, "Письмо подтверждено")
+        self.assertNotContains(response, "Получено событие доставки письма")
+        delivery_log = UserActionLog.objects.get(action_type=UserActionLog.ActionType.EMAIL_DELIVERY_EVENT, metadata__event_type="delivered")
+        self.assertEqual(delivery_log.metadata["recipient"], email.masked_recipient_email)
+        self.assertEqual(delivery_log.metadata["template_kind"], EmailTemplate.TemplateKind.SOFT_REMINDER)
+
+    def test_technical_mail_log_is_staff_only_and_shows_attempts_and_events(self):
+        email = self.make_submitted_email()
+        EmailSendAttempt.objects.create(
+            email=email,
+            attempt_number=1,
+            backend="smtp",
+            result=EmailSendAttempt.AttemptResult.SUBMITTED,
+            status_before=OutgoingEmail.Status.SENDING,
+            status_after=OutgoingEmail.Status.SUBMITTED,
+            smtp_response_code=250,
+        )
+        process_delivery_event(self.event(email, "delivered", provider_event_id="technical-log-delivered"))
+
+        self.client.login(username="inna-delivery", password="password")
+        curator_response = self.client.get(reverse("communication_technical_log"))
+        self.assertEqual(curator_response.status_code, 403)
+
+        self.client.login(username="admin-delivery", password="password")
+        response = self.client.get(reverse("communication_technical_log"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Технический журнал писем")
+        self.assertContains(response, "SMTP-попытки")
+        self.assertContains(response, "Webhook-события доставки")
+        self.assertContains(response, "smtp")
+        self.assertContains(response, "250")
+        self.assertContains(response, "Доставлено")
+        self.assertContains(response, email.masked_recipient_email)
+        self.assertNotContains(response, email.recipient_email)
 
     @override_settings(SMTP_USERNAME=TEST_SMTP_USERNAME, SMTP_PASSWORD=TEST_SMTP_PASSWORD_MARKER)
     def test_delivery_logs_do_not_store_secrets_or_full_payload(self):

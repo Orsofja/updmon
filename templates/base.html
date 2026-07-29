@@ -469,6 +469,37 @@
         .batch-status-note { padding: var(--space-3); border: 1px solid rgba(29,78,216,.18); border-radius: var(--radius-md); background: #fff; }
         .batch-status-note p { margin-top: 5px; }
         .batch-status-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-3); }
+        .sending-dashboard-page { gap: var(--space-4); }
+        .sending-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-4); align-items: center; padding: var(--space-4); }
+        .sending-hero.is-stopped { border-color: rgba(220,38,38,.25); background: #FEF2F2; }
+        .sending-hero.is-paused { border-color: rgba(217,119,6,.25); background: var(--yellow-bg); }
+        .sending-hero.is-ready { border-color: rgba(22,163,74,.25); background: var(--green-bg); }
+        .sending-hero h2 { margin: 3px 0 6px; font-size: 24px; }
+        .sending-hero p { margin: 0; color: var(--muted); }
+        .sending-switches { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
+        .sending-summary-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-3); }
+        .sending-summary-card { min-width: 0; display: grid; gap: 5px; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: #fff; box-shadow: var(--shadow-sm); color: var(--text); text-decoration: none; }
+        .sending-summary-card:hover, .sending-summary-card:focus { border-color: rgba(29,78,216,.35); box-shadow: 0 10px 22px rgba(15,23,42,.08); text-decoration: none; }
+        .sending-summary-card span { color: var(--muted); }
+        .sending-summary-card strong { font-size: 26px; line-height: 1; }
+        .sending-summary-card small { color: var(--muted); }
+        .sending-summary-card.is-action { border-color: rgba(29,78,216,.28); background: #EFF6FF; }
+        .sending-summary-card.is-warning { border-color: rgba(217,119,6,.25); background: var(--yellow-bg); }
+        .sending-next-panel { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); border-color: rgba(29,78,216,.22); }
+        .sending-next-panel h2 { margin: 3px 0 6px; font-size: var(--font-xl); }
+        .sending-next-panel p { margin: 0; color: var(--muted); }
+        .sending-next-panel > div:first-child { min-width: 0; }
+        .sending-next-panel > .button-row { flex: 0 0 auto; }
+        .sending-action-panel { display: grid; gap: var(--space-3); }
+        .sending-action-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+        .sending-action-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: #fff; color: var(--text); text-decoration: none; }
+        .sending-action-item:hover, .sending-action-item:focus { border-color: rgba(29,78,216,.35); background: #EFF6FF; text-decoration: none; }
+        .sending-action-item span { min-width: 0; }
+        .sending-action-item small { display: block; margin-top: 3px; color: var(--muted); }
+        .sending-action-meta { flex: 0 0 auto; text-align: right; }
+        .sending-empty-note { padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--radius-md); color: var(--muted); background: var(--surface); }
+        .sending-batches-panel { display: grid; gap: var(--space-3); }
+        .sending-batches-table th, .sending-batches-table td { white-space: nowrap; }
         .queue-action-panel { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
         .queue-action-panel p { margin: 4px 0 0; }
         .queue-action-panel > div:first-child { min-width: 0; }
@@ -906,6 +937,10 @@
             .queue-action-panel > .button-row .check-row { margin-bottom: var(--space-2); }
             .batch-status-hero { grid-template-columns: 1fr; }
             .batch-status-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .sending-hero, .sending-next-panel { align-items: stretch; flex-direction: column; grid-template-columns: 1fr; }
+            .sending-switches { justify-content: flex-start; }
+            .sending-summary-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .sending-action-list { grid-template-columns: 1fr; }
             .batch-action-panel { align-items: stretch; flex-direction: column; }
             .batch-action-panel > .button-row { align-items: stretch; flex-direction: column; }
             .mail-workflow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -969,6 +1004,9 @@
             .queue-action-panel .button-row { align-items: stretch; }
             .queue-action-panel .check-row { width: max-content; max-width: 100%; }
             .batch-status-grid { grid-template-columns: 1fr 1fr; }
+            .sending-summary-grid { grid-template-columns: 1fr 1fr; }
+            .sending-next-panel .button-row { align-items: stretch; flex-direction: column; }
+            .sending-next-panel .button { width: 100%; }
             .status-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
             .status-summary-pill { min-height: 60px; padding: 8px 10px; }
             .status-summary-pill strong { font-size: 20px; }
@@ -1062,6 +1100,7 @@
             .status-summary-strip { grid-template-columns: 1fr; }
             .queue-dashboard { grid-template-columns: 1fr; }
             .batch-status-grid { grid-template-columns: 1fr; }
+            .sending-summary-grid { grid-template-columns: 1fr; }
         }
     </style>
 </head>
@@ -1100,7 +1139,11 @@
             </div>
             <div class="nav-group">
                 <p class="nav-title">Коммуникации</p>
-                <a class="nav-link {% if request.resolver_match.url_name == 'communication_email_list' %}is-active{% endif %}" href="{% url 'communication_email_list' %}">Журнал писем</a>
+                <a class="nav-link {% if request.resolver_match.url_name == 'communication_sending_dashboard' %}is-active{% endif %}" href="{% url 'communication_sending_dashboard' %}">Управление отправкой</a>
+                <a class="nav-link {% if request.resolver_match.url_name == 'communication_email_list' %}is-active{% endif %}" href="{% url 'communication_email_list' %}">Журнал событий</a>
+                {% if request.user.is_staff or request.user.is_superuser %}
+                    <a class="nav-link {% if request.resolver_match.url_name == 'communication_technical_log' %}is-active{% endif %}" href="{% url 'communication_technical_log' %}">Технический журнал писем</a>
+                {% endif %}
                 {% if perms.updates.manage_email_templates %}
                     <a class="nav-link {% if request.resolver_match.url_name == 'email_template_list' or request.resolver_match.url_name == 'email_template_create' or request.resolver_match.url_name == 'email_template_detail' or request.resolver_match.url_name == 'email_template_version_detail' %}is-active{% endif %}" href="{% url 'email_template_list' %}">Шаблоны писем</a>
                 {% endif %}
