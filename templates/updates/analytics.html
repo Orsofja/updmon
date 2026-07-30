@@ -110,23 +110,6 @@
             </div>
         </div>
 
-        <div class="panel analytics-compact-panel">
-            <h2 style="margin-top: 0;">Распределение по длительности перерыва</h2>
-            <div class="donut-wrap">
-                <div class="donut-chart" style="background: {{ analytics.gap_donut }};" role="img" aria-label="Распределение по длительности перерыва">
-                    <div class="donut-total"><strong>{{ analytics.total }}</strong><span>записей</span></div>
-                </div>
-                <div class="donut-legend">
-                    {% for bucket in analytics.gap_buckets %}
-                        <a class="donut-legend-item" href="{{ bucket.href }}">
-                            <span class="donut-dot" style="background: {{ bucket.chart_color }};"></span>
-                            <span>{{ bucket.label }}</span>
-                            <span class="donut-value">{{ bucket.count }} · {{ bucket.percent }}</span>
-                        </a>
-                    {% endfor %}
-                </div>
-            </div>
-        </div>
     </section>
 
     <section class="analytics-section">

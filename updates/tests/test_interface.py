@@ -1376,6 +1376,7 @@ class InterfaceTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Состав портфеля по текущему статусу обновления")
+        self.assertNotContains(response, "Распределение по длительности перерыва")
         self.assertNotContains(response, "Самые срочные клиенты")
         self.assertContains(response, "Матрица")
         self.assertContains(response, "Срок оплаты как контекст")
