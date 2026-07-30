@@ -8,6 +8,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from updates.email_queue import MailQueueError, process_mail_queue_once, validate_safe_mail_configuration
+from updates.mail_control import get_mail_sending_state
 
 
 class Command(BaseCommand):
@@ -42,7 +43,8 @@ class Command(BaseCommand):
         self.stdout.write("Mail worker started.")
         idle_cycles = 0
         while not stop_requested:
-            if getattr(settings, "MAIL_EMERGENCY_STOP", False) or not getattr(settings, "EMAIL_SENDING_ENABLED", False):
+            mail_state = get_mail_sending_state()
+            if mail_state.emergency_stop or not mail_state.sending_enabled:
                 idle_cycles += 1
                 if options["max_idle_cycles"] is not None and idle_cycles >= options["max_idle_cycles"]:
                     break

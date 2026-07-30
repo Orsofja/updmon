@@ -19,6 +19,7 @@ from django.utils import timezone
 
 from .action_log import log_user_action
 from .email_delivery import is_email_suppressed
+from .mail_control import get_mail_sending_state
 from .email_preparation import ensure_user_can_access_distribution, snapshot_fingerprint
 from .models import EmailSendAttempt, OutgoingEmail, UserActionLog
 from .update_packages import is_within_mb_limit, sha256_file
@@ -58,12 +59,13 @@ def backend_mode() -> str:
 
 def validate_safe_mail_configuration(*, require_enabled: bool = True) -> str:
     mode = backend_mode()
+    mail_state = get_mail_sending_state()
     if mode not in SAFE_BACKENDS:
         raise MailQueueError(f"Mail backend '{mode or 'empty'}' is not allowed. Allowed: file, locmem or smtp.")
-    if getattr(settings, "MAIL_EMERGENCY_STOP", False):
+    if mail_state.emergency_stop:
         raise MailQueueError("Аварийная остановка почты включена. Новые письма не ставятся на отправку.")
-    if require_enabled and not getattr(settings, "EMAIL_SENDING_ENABLED", False):
-        raise MailQueueError("Отправка выключена настройкой EMAIL_SENDING_ENABLED=false.")
+    if require_enabled and not mail_state.sending_enabled:
+        raise MailQueueError("Отправка выключена. Включите режим отправки в разделе управления отправкой.")
     if mode == "file" and not getattr(settings, "MAIL_FILE_OUTBOX_DIR", ""):
         raise MailQueueError("Для file backend задайте приватный MAIL_FILE_OUTBOX_DIR.")
     if mode == "smtp":

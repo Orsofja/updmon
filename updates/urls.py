@@ -27,6 +27,7 @@ urlpatterns = [
     path("communications/batches/<int:batch_id>/confirm/", views.communication_confirm_batch, name="communication_confirm_batch"),
     path("communications/batches/<int:batch_id>/queue/", views.communication_queue_batch, name="communication_queue_batch"),
     path("communications/sending/", views.communication_sending_dashboard, name="communication_sending_dashboard"),
+    path("communications/sending/mode/", views.communication_sending_mode, name="communication_sending_mode"),
     path("communications/emails/", views.communication_email_list, name="communication_email_list"),
     path("communications/technical-log/", views.communication_technical_log, name="communication_technical_log"),
     path("communications/emails/queue-selected/", views.communication_queue_selected, name="communication_queue_selected"),

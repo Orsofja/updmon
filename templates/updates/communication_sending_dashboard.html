@@ -32,6 +32,47 @@
         </div>
     </section>
 
+    {% if can_manage_sending_mode %}
+        <section class="panel sending-mode-panel">
+            <div class="mail-card-head">
+                <div>
+                    <h2>Режим отправки</h2>
+                    <p class="muted">
+                        Администратор может временно разрешить обработку очереди без изменения серверных файлов.
+                        После окончания окна отправка снова считается остановленной.
+                    </p>
+                    {% if queue_summary.enabled_until %}
+                        <p class="muted">Текущее окно: до {{ queue_summary.enabled_until|date:"d.m.Y H:i" }}{% if queue_summary.control_is_expired %} · истекло{% endif %}</p>
+                    {% endif %}
+                </div>
+            </div>
+            <div class="sending-mode-actions">
+                <form method="post" action="{% url 'communication_sending_mode' %}" class="inline-form sending-mode-form">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="enable">
+                    <label>
+                        <span class="label-text">Разрешить на</span>
+                        <select name="minutes">
+                            <option value="10">10 минут</option>
+                            <option value="30">30 минут</option>
+                            <option value="60">60 минут</option>
+                        </select>
+                    </label>
+                    <label class="sending-mode-reason">
+                        <span class="label-text">Причина</span>
+                        <input type="text" name="reason" maxlength="255" placeholder="Например: тестовая отправка или согласованная рассылка">
+                    </label>
+                    <button type="submit" class="button primary">Временно разрешить отправку</button>
+                </form>
+                <form method="post" action="{% url 'communication_sending_mode' %}" class="inline-form">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="stop">
+                    <button type="submit" class="button danger">Остановить сейчас</button>
+                </form>
+            </div>
+        </section>
+    {% endif %}
+
     <div class="sending-summary-grid">
         <a class="sending-summary-card is-action" href="{% url 'communication_email_list' %}?status=confirmed">
             <span>Готово к постановке</span>

@@ -247,6 +247,7 @@ class UserActionLog(TimeStampedModel):
         EMAIL_RETRIED = "email_retried", "Повтор письма"
         EMAIL_HELD = "email_held", "Письмо отложено"
         EMAIL_RESUMED = "email_resumed", "Отложенное письмо возобновлено"
+        EMAIL_SENDING_CONTROL = "email_sending_control", "Изменен режим отправки"
         EMAIL_LIMIT_BLOCKED = "email_limit_blocked", "Письмо заблокировано лимитом"
         EMAIL_EMERGENCY_STOP = "email_emergency_stop", "Аварийная остановка почты"
         EMAIL_DELIVERY_EVENT = "email_delivery_event", "Событие доставки письма"
@@ -282,6 +283,23 @@ class UserActionLog(TimeStampedModel):
     def __str__(self) -> str:
         actor = self.actor.username if self.actor else "system"
         return f"{self.created_at:%Y-%m-%d %H:%M} {actor}: {self.title}"
+
+
+class MailSendingControl(TimeStampedModel):
+    sending_enabled = models.BooleanField("отправка разрешена", default=False)
+    emergency_stop = models.BooleanField("аварийная остановка", default=True)
+    enabled_until = models.DateTimeField("разрешено до", null=True, blank=True)
+    reason = models.CharField("причина", max_length=255, blank=True)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="mail_sending_controls", on_delete=models.SET_NULL)
+
+    class Meta:
+        verbose_name = "режим отправки писем"
+        verbose_name_plural = "режим отправки писем"
+
+    def __str__(self) -> str:
+        if self.sending_enabled and not self.emergency_stop:
+            return "Отправка временно разрешена"
+        return "Отправка остановлена"
 
 
 class EmailChannel(TimeStampedModel):

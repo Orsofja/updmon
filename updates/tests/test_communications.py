@@ -36,6 +36,7 @@ from updates.email_delivery import (
 )
 from updates import email_queue
 from updates.email_queue import LOCMEM_OUTBOX, MailQueueError, build_mime_message, claim_next_queued_email, process_email, process_mail_queue_once, queue_confirmed_emails, retry_email
+from updates.mail_control import get_mail_sending_state, set_mail_sending_mode
 from updates.email_workflow import validate_email_status_transition
 from updates.models import (
     ClientDistribution,
@@ -48,6 +49,7 @@ from updates.models import (
     EmailTemplate,
     EmailTemplateVersion,
     ImportBatch,
+    MailSendingControl,
     OutgoingEmail,
     OutgoingEmailAttachment,
     OutgoingEmailRecipient,
@@ -2250,7 +2252,7 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Управление отправкой")
         self.assertContains(response, "Текущее состояние")
-        self.assertContains(response, "Аварийная остановка")
+        self.assertContains(response, "Отправка остановлена")
         self.assertContains(response, "Готово к постановке")
         self.assertContains(response, "Ожидает отправки")
         self.assertContains(response, "Последние подготовки")
@@ -2266,6 +2268,69 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertEqual(len(response.context["actionable_batches"]), 1)
         self.assertContains(response, "Журнал событий писем")
         self.assertNotContains(response, confirmed.recipient_email)
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=True)
+    def test_sending_mode_defaults_to_settings_until_admin_changes_runtime_state(self):
+        state = get_mail_sending_state()
+
+        self.assertEqual(state.source, "settings")
+        self.assertFalse(state.sending_enabled)
+        self.assertTrue(state.emergency_stop)
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=True)
+    def test_staff_can_temporarily_enable_sending_without_env_change(self):
+        self.client.login(username="admin", password="password")
+
+        response = self.client.post(
+            reverse("communication_sending_mode"),
+            {"action": "enable", "minutes": "10", "reason": "Controlled acceptance"},
+        )
+
+        self.assertRedirects(response, reverse("communication_sending_dashboard"))
+        state = get_mail_sending_state()
+        self.assertEqual(state.source, "database")
+        self.assertTrue(state.sending_enabled)
+        self.assertFalse(state.emergency_stop)
+        self.assertIsNotNone(state.enabled_until)
+        self.assertTrue(MailSendingControl.objects.filter(pk=1, reason="Controlled acceptance", updated_by=self.admin_user).exists())
+        self.assertTrue(UserActionLog.objects.filter(action_type=UserActionLog.ActionType.EMAIL_SENDING_CONTROL, title="Отправка временно включена").exists())
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=True)
+    def test_non_staff_cannot_change_sending_mode(self):
+        self.client.login(username="inna", password="password")
+
+        response = self.client.post(reverse("communication_sending_mode"), {"action": "enable", "minutes": "10"})
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(MailSendingControl.objects.exists())
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=True)
+    def test_runtime_sending_mode_allows_queue_and_worker_until_window_expires(self):
+        email = self.make_confirmed()
+        set_mail_sending_mode(actor=self.admin_user, sending_enabled=True, emergency_stop=False, minutes=10, reason="test window")
+
+        queued = queue_confirmed_emails([email.pk], actor=self.admin_user)
+        processed = process_mail_queue_once(worker_id="runtime-control-worker", limit=1)
+
+        email.refresh_from_db()
+        self.assertEqual(queued, 1)
+        self.assertEqual(processed, 1)
+        self.assertEqual(email.status, OutgoingEmail.Status.SUBMITTED)
+        self.assertEqual(len(LOCMEM_OUTBOX), 1)
+
+    @override_settings(EMAIL_SENDING_ENABLED=True, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=False)
+    def test_expired_runtime_window_blocks_processing(self):
+        email = self.make_confirmed()
+        control = set_mail_sending_mode(actor=self.admin_user, sending_enabled=True, emergency_stop=False, minutes=10, reason="expired")
+        control.enabled_until = timezone.now() - timedelta(minutes=1)
+        control.save(update_fields=["enabled_until", "updated_at"])
+
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.admin_user)
+        state = get_mail_sending_state()
+        self.assertTrue(state.is_expired)
+        self.assertFalse(state.sending_enabled)
+        self.assertTrue(state.emergency_stop)
 
     def test_sending_dashboard_does_not_expose_other_curator_batches(self):
         own_batch = EmailPreparationBatch.objects.create(created_by=self.curator_user)
@@ -2522,7 +2587,7 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "queue-dashboard")
         self.assertContains(response, "Состояние отправки")
-        self.assertContains(response, "Аварийная остановка")
+        self.assertContains(response, "Отправка остановлена")
         self.assertContains(response, "отправка не начнётся до снятия аварийной остановки")
         self.assertNotContains(response, ">Worker<")
 
@@ -3534,6 +3599,12 @@ class DeliveryEventTests(TestCase):
             status_after=OutgoingEmail.Status.SUBMITTED,
             smtp_response_code=250,
         )
+        UserActionLog.objects.create(
+            actor=self.admin_user,
+            action_type=UserActionLog.ActionType.EMAIL_SENDING_CONTROL,
+            title="Отправка временно включена",
+            metadata={"sending_enabled": True, "minutes": 10},
+        )
         process_delivery_event(self.event(email, "delivered", provider_event_id="technical-log-delivered"))
 
         self.client.login(username="inna-delivery", password="password")
@@ -3545,6 +3616,9 @@ class DeliveryEventTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Технический журнал писем")
+        self.assertContains(response, "Режим отправки")
+        self.assertContains(response, "Отправка временно включена")
+        self.assertContains(response, "10 мин.")
         self.assertContains(response, "SMTP-попытки")
         self.assertContains(response, "Webhook-события доставки")
         self.assertContains(response, "smtp")

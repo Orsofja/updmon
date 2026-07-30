@@ -246,6 +246,11 @@ class InterfaceTests(TestCase):
             title="Получено событие доставки письма",
             metadata={"event_type": "deferred", "delivery_status": OutgoingEmail.DeliveryStatus.DELAYED},
         )
+        UserActionLog.objects.create(
+            actor=self.user,
+            action_type=UserActionLog.ActionType.EMAIL_SENDING_CONTROL,
+            title="Отправка временно включена",
+        )
 
         self.client.login(username="tester", password="password")
         response = self.client.get(reverse("action_log"))
@@ -254,6 +259,7 @@ class InterfaceTests(TestCase):
         self.assertContains(response, "Доставлено: ma***@*** · Мягкое напоминание")
         self.assertNotContains(response, "Письмо подтверждено")
         self.assertNotContains(response, "Получено событие доставки письма")
+        self.assertNotContains(response, "Отправка временно включена")
         self.assertNotContains(response, "Письмо подтверждено</option>")
 
     def test_client_card_shows_distribution_action_log_for_all_users(self):

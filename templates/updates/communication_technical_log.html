@@ -17,6 +17,42 @@
 <section class="panel">
     <div class="mail-card-head">
         <div>
+            <h2>Режим отправки</h2>
+            <p class="muted">Административные включения и остановки отправки. Здесь не сохраняются SMTP-реквизиты или содержимое писем.</p>
+        </div>
+    </div>
+    <div class="table-scroll">
+        <table class="data-table compact-table technical-mail-table">
+            <thead>
+                <tr>
+                    <th>Время</th>
+                    <th>Пользователь</th>
+                    <th>Действие</th>
+                    <th>Параметры</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in control_logs %}
+                    <tr>
+                        <td class="nowrap">{{ item.created_at|date:"d.m.Y H:i" }}</td>
+                        <td>{{ item.actor.username|default:"system" }}</td>
+                        <td>{{ item.title }}</td>
+                        <td>
+                            {% if item.metadata.sending_enabled %}отправка разрешена{% else %}отправка остановлена{% endif %}
+                            {% if item.metadata.minutes %} · {{ item.metadata.minutes }} мин.{% endif %}
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="4">Переключений режима отправки пока нет.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="panel">
+    <div class="mail-card-head">
+        <div>
             <h2>SMTP-попытки</h2>
             <p class="muted">Показываются очищенные технические сведения без секретов и полного содержимого письма.</p>
         </div>

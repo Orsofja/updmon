@@ -42,6 +42,7 @@ from .email_preparation import (
     validate_template_variables,
 )
 from .email_queue import MailQueueError, queue_confirmed_emails, retry_email
+from .mail_control import get_mail_sending_state, set_mail_sending_mode
 from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, EmailTemplateDraftForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdateDigestDraftForm, UpdatePackageUploadForm, XmlImportForm
 from .importers import import_xml_content
 from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailDeliveryEvent, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateDigestVersion, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
@@ -1563,6 +1564,7 @@ def communication_preview_batch(request, batch_id):
         "package_count": len(distinct_packages),
         "is_uniform": len(distinct_template_versions) <= 1 and len(distinct_digest_versions) <= 1 and len(distinct_packages) <= 1,
     }
+    mail_state = get_mail_sending_state()
     return render(
         request,
         "updates/communication_preview.html",
@@ -1574,9 +1576,9 @@ def communication_preview_batch(request, batch_id):
             "can_queue_emails": request.user.is_superuser or request.user.has_perm("updates.queue_test_email"),
             "can_hold_emails": can_hold_email(request.user),
             "can_resume_emails": can_resume_held_email(request.user),
-            "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
-            "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
-            "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,
+            "mail_backend_mode": mail_state.backend_mode,
+            "mail_sending_enabled": mail_state.sending_enabled,
+            "mail_emergency_stop": mail_state.emergency_stop,
         },
     )
 
@@ -1857,6 +1859,7 @@ EMAIL_ACTION_LOG_TECHNICAL_TYPES = [
     UserActionLog.ActionType.EMAIL_RETRIED,
     UserActionLog.ActionType.EMAIL_HELD,
     UserActionLog.ActionType.EMAIL_RESUMED,
+    UserActionLog.ActionType.EMAIL_SENDING_CONTROL,
     UserActionLog.ActionType.EMAIL_LIMIT_BLOCKED,
     UserActionLog.ActionType.EMAIL_EMERGENCY_STOP,
     UserActionLog.ActionType.EMAIL_SUPPRESSION_CHANGED,
@@ -1885,7 +1888,14 @@ def require_staff_user(user) -> bool:
     raise PermissionDenied("Нет доступа к техническому журналу писем.")
 
 
+def require_mail_sending_admin(user) -> bool:
+    if user.is_authenticated and (user.is_staff or user.is_superuser):
+        return True
+    raise PermissionDenied("Нет доступа к управлению режимом отправки.")
+
+
 def communication_queue_summary(queryset):
+    mail_state = get_mail_sending_state()
     status_counts = dict(queryset.values_list("status").annotate(total=Count("id")))
     delivery_counts = dict(queryset.values_list("delivery_status").annotate(total=Count("id")))
     oldest_queued = queryset.filter(status=OutgoingEmail.Status.QUEUED).aggregate(value=Min("queued_at"))["value"]
@@ -1904,14 +1914,17 @@ def communication_queue_summary(queryset):
     worker_mode = "ready"
     worker_label = "Готова к отправке"
     worker_warning = ""
-    if getattr(settings, "MAIL_EMERGENCY_STOP", False):
+    if mail_state.emergency_stop:
         worker_mode = "stopped"
-        worker_label = "Аварийная остановка"
-        worker_warning = "Письма можно подготовить, но отправка не начнётся до снятия аварийной остановки."
-    elif not getattr(settings, "EMAIL_SENDING_ENABLED", False):
+        worker_label = "Отправка остановлена"
+        if mail_state.is_expired:
+            worker_warning = "Временное окно отправки истекло. Письма можно подготовить, но новые письма не будут обработаны до повторного включения отправки."
+        else:
+            worker_warning = "Письма можно подготовить, но отправка не начнётся до снятия аварийной остановки."
+    elif not mail_state.sending_enabled:
         worker_mode = "disabled"
         worker_label = "Отправка выключена"
-        worker_warning = "Письма можно поставить на отправку, но отправка не начнётся до включения EMAIL_SENDING_ENABLED."
+        worker_warning = "Письма можно поставить на отправку, но обработка не начнётся до включения режима отправки администратором."
     elif queued_count or sending_count:
         worker_mode = "active"
         worker_label = "Идёт отправка"
@@ -1964,9 +1977,13 @@ def communication_queue_summary(queryset):
         "worker_mode": worker_mode,
         "worker_label": worker_label,
         "worker_warning": worker_warning,
-        "sending_enabled": getattr(settings, "EMAIL_SENDING_ENABLED", False),
-        "emergency_stop": getattr(settings, "MAIL_EMERGENCY_STOP", False),
-        "backend_mode": getattr(settings, "EMAIL_BACKEND_MODE", ""),
+        "sending_enabled": mail_state.sending_enabled,
+        "emergency_stop": mail_state.emergency_stop,
+        "backend_mode": mail_state.backend_mode,
+        "control_source": mail_state.source,
+        "enabled_until": mail_state.enabled_until,
+        "control_reason": mail_state.reason,
+        "control_is_expired": mail_state.is_expired,
         "next_step_label": next_step_label,
         "next_step_detail": next_step_detail,
     }
@@ -2038,10 +2055,61 @@ def communication_sending_dashboard(request):
             "can_queue_emails": request.user.is_superuser or request.user.has_perm("updates.queue_test_email"),
             "can_hold_emails": can_hold_email(request.user),
             "can_resume_emails": can_resume_held_email(request.user),
-            "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
-            "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,
+            "mail_sending_enabled": queue_summary["sending_enabled"],
+            "mail_emergency_stop": queue_summary["emergency_stop"],
+            "can_manage_sending_mode": request.user.is_staff or request.user.is_superuser,
         },
     )
+
+
+@login_required
+@user_passes_test(require_mail_sending_admin)
+@require_POST
+def communication_sending_mode(request):
+    action = request.POST.get("action", "")
+    reason = (request.POST.get("reason", "") or "").strip()
+    if action == "enable":
+        try:
+            minutes = int(request.POST.get("minutes", "10"))
+        except (TypeError, ValueError):
+            minutes = 10
+        minutes = max(1, min(minutes, 120))
+        control = set_mail_sending_mode(
+            actor=request.user,
+            sending_enabled=True,
+            emergency_stop=False,
+            minutes=minutes,
+            reason=reason or f"Временное разрешение на {minutes} мин.",
+        )
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.EMAIL_SENDING_CONTROL,
+            title="Отправка временно включена",
+            metadata={
+                "sending_enabled": True,
+                "emergency_stop": False,
+                "minutes": minutes,
+                "enabled_until": control.enabled_until.isoformat() if control.enabled_until else "",
+            },
+        )
+        messages.success(request, f"Отправка разрешена на {minutes} мин. После окончания окна обработка снова остановится.")
+    elif action == "stop":
+        set_mail_sending_mode(
+            actor=request.user,
+            sending_enabled=False,
+            emergency_stop=True,
+            reason=reason or "Остановлено администратором",
+        )
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.EMAIL_SENDING_CONTROL,
+            title="Отправка остановлена",
+            metadata={"sending_enabled": False, "emergency_stop": True},
+        )
+        messages.success(request, "Отправка остановлена. Новые письма не будут обработаны до повторного включения.")
+    else:
+        messages.error(request, "Неизвестное действие режима отправки.")
+    return redirect("communication_sending_dashboard")
 
 
 @login_required
@@ -2063,6 +2131,7 @@ def communication_email_list(request):
     status_counts = queue_summary["status_counts"]
     if status:
         queryset = queryset.filter(status=status)
+    mail_state = get_mail_sending_state()
     paginator = Paginator(queryset.order_by("-updated_at", "-id"), 50)
     page = paginator.get_page(request.GET.get("page"))
     page_queueable_count = sum(1 for email in page.object_list if email.status == OutgoingEmail.Status.CONFIRMED)
@@ -2088,9 +2157,9 @@ def communication_email_list(request):
             "can_hold_emails": can_hold_email(request.user),
             "can_resume_emails": can_resume_held_email(request.user),
             "can_retry_emails": request.user.is_superuser or request.user.has_perm("updates.retry_test_email"),
-            "mail_backend_mode": settings.EMAIL_BACKEND_MODE,
-            "mail_sending_enabled": settings.EMAIL_SENDING_ENABLED,
-            "mail_emergency_stop": settings.MAIL_EMERGENCY_STOP,
+            "mail_backend_mode": mail_state.backend_mode,
+            "mail_sending_enabled": mail_state.sending_enabled,
+            "mail_emergency_stop": mail_state.emergency_stop,
         },
     )
 
@@ -2098,6 +2167,7 @@ def communication_email_list(request):
 @login_required
 @user_passes_test(require_staff_user)
 def communication_technical_log(request):
+    control_logs = UserActionLog.objects.filter(action_type=UserActionLog.ActionType.EMAIL_SENDING_CONTROL).select_related("actor").order_by("-created_at", "-id")[:40]
     attempts = (
         EmailSendAttempt.objects.select_related("email", "email__distribution", "email__template_version__template")
         .order_by("-updated_at", "-id")[:80]
@@ -2110,6 +2180,7 @@ def communication_technical_log(request):
         request,
         "updates/communication_technical_log.html",
         {
+            "control_logs": control_logs,
             "attempts": attempts,
             "delivery_events": delivery_events,
         },
