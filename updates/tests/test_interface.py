@@ -24,6 +24,54 @@ class InterfaceTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("/accounts/login/", response["Location"])
 
+    def test_dashboard_shows_quick_distribution_search(self):
+        self.client.login(username="tester", password="password")
+
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-dashboard-search-input')
+        self.assertContains(response, reverse("dashboard_search_suggestions"))
+        self.assertContains(response, reverse("distribution_list"))
+
+    def test_dashboard_search_suggestions_require_login(self):
+        response = self.client.get(reverse("dashboard_search_suggestions"), {"q": "client"})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/accounts/login/", response["Location"])
+
+    def test_dashboard_search_suggestions_follow_curator_scope(self):
+        curator_user = get_user_model().objects.create_user(username="curator", password="password")
+        CuratorAccount.objects.update_or_create(code="16", defaults={"display_name": "Inna", "user": curator_user})
+        own = ClientDistribution.objects.create(distr_no="7101", client_title="Alpha Baltic", contact_name="Anna Contact", curator_code="16")
+        ClientDistribution.objects.create(distr_no="7102", client_title="Beta Baltic", contact_name="Anna Other", curator_code="10")
+        self.client.login(username="curator", password="password")
+
+        response = self.client.get(reverse("dashboard_search_suggestions"), {"q": "Anna"})
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(len(payload["results"]), 1)
+        self.assertEqual(payload["results"][0]["label"], own.client_title)
+        self.assertIn("7101", payload["results"][0]["detail"])
+        self.assertIn(payload["results"][0]["status_color"], {"blue", "green", "yellow", "orange", "red", "gray"})
+        self.assertTrue(payload["results"][0]["status_label"])
+        self.assertEqual(payload["results"][0]["url"], reverse("distribution_detail", args=[own.pk]))
+
+    def test_dashboard_search_suggestions_match_distr_no_and_limit_results(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        for index in range(10):
+            ClientDistribution.objects.create(distr_no=f"880{index}", client_title=f"Search Client {index}", contact_name=f"Contact {index}")
+
+        response = self.client.get(reverse("dashboard_search_suggestions"), {"q": "880"})
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(len(payload["results"]), 8)
+        self.assertTrue(all("880" in item["detail"] for item in payload["results"]))
+
     def test_login_page_uses_standalone_layout(self):
         response = self.client.get(reverse("login"))
 
@@ -145,7 +193,7 @@ class InterfaceTests(TestCase):
         self.assertIsNone(red.warning_acknowledged_at)
         self.assertEqual(red.warning_acknowledged_from_status, "")
 
-    def test_successful_xml_import_resets_warning_acknowledgements(self):
+    def test_successful_xml_import_resets_recent_warning_acknowledgement_when_status_becomes_green(self):
         self.user.is_staff = True
         self.user.save(update_fields=["is_staff"])
         self.client.login(username="tester", password="password")
@@ -158,6 +206,67 @@ class InterfaceTests(TestCase):
         self.assertEqual(response.status_code, 302)
         red.refresh_from_db()
         self.assertIsNone(red.warning_acknowledged_at)
+
+    def test_successful_xml_import_resets_old_warning_acknowledgement_for_matching_distribution_only(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        CuratorAccount.objects.create(code="77", display_name="Curator 77", warning_acknowledgement_reset_days=3)
+        red = self.create_distribution_with_update_status(distr_no="9032", days=90)
+        red.curator_code = "77"
+        red.warning_acknowledged_at = timezone.now() - timedelta(days=4)
+        red.warning_acknowledged_by = self.user
+        red.warning_acknowledged_from_status = "red"
+        red.save(update_fields=["curator_code", "warning_acknowledged_at", "warning_acknowledged_by", "warning_acknowledged_from_status", "updated_at"])
+        other = self.create_distribution_with_update_status(distr_no="9033", days=90)
+        other.warning_acknowledged_at = timezone.now() - timedelta(days=30)
+        other.warning_acknowledged_by = self.user
+        other.warning_acknowledged_from_status = "red"
+        other.save(update_fields=["warning_acknowledged_at", "warning_acknowledged_by", "warning_acknowledged_from_status", "updated_at"])
+
+        upload = SimpleUploadedFile("CONS#7_009032.XML", xml_bytes(distr_no="9032"), content_type="text/xml")
+        response = self.client.post(reverse("xml_import"), {"files": [upload]})
+
+        self.assertEqual(response.status_code, 302)
+        red.refresh_from_db()
+        other.refresh_from_db()
+        self.assertIsNone(red.warning_acknowledged_at)
+        self.assertIsNotNone(other.warning_acknowledged_at)
+
+    def test_curator_can_update_own_warning_acknowledgement_reset_days(self):
+        curator = CuratorAccount.objects.create(code="78", display_name="Curator 78", user=self.user)
+        self.client.login(username="tester", password="password")
+
+        response = self.client.post(reverse("curator_preferences"), {"warning_acknowledgement_reset_days": 14})
+
+        self.assertEqual(response.status_code, 302)
+        curator.refresh_from_db()
+        self.assertEqual(curator.warning_acknowledgement_reset_days, 14)
+
+    def test_curator_preferences_require_curator_account(self):
+        self.client.login(username="tester", password="password")
+
+        response = self.client.get(reverse("curator_preferences"))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_expired_warning_acknowledgement_is_not_displayed(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        CuratorAccount.objects.create(code="79", display_name="Curator 79", warning_acknowledgement_reset_days=7)
+        red = self.create_distribution_with_update_status(distr_no="9034", days=90)
+        red.curator_code = "79"
+        red.warning_acknowledged_at = timezone.now() - timedelta(days=8)
+        red.warning_acknowledged_by = self.user
+        red.warning_acknowledged_from_status = "red"
+        red.save(update_fields=["curator_code", "warning_acknowledged_at", "warning_acknowledged_by", "warning_acknowledged_from_status", "updated_at"])
+
+        warned_response = self.client.get(reverse("distribution_list"), {"ack": "warned"})
+        normal_response = self.client.get(reverse("distribution_list"), {"q": "9034"})
+
+        self.assertNotContains(warned_response, "Client 9034")
+        self.assertContains(normal_response, "SOS")
 
     def test_action_log_page_shows_own_actions_for_regular_user(self):
         other_user = get_user_model().objects.create_user(username="other", password="password")
@@ -1169,6 +1278,21 @@ class InterfaceTests(TestCase):
         self.assertEqual(response.status_code, 302)
         curator.refresh_from_db()
         self.assertEqual(curator.user_id, operator.pk)
+
+    def test_staff_can_view_and_update_curator_warning_acknowledgement_reset_days(self):
+        staff_user = get_user_model().objects.create_user(username="admin", password="password", is_staff=True)
+        curator = CuratorAccount.objects.create(code="17", display_name="Tatjana", warning_acknowledgement_reset_days=9)
+        self.client.force_login(staff_user)
+
+        list_response = self.client.get(reverse("user_list"))
+        self.assertContains(list_response, "9 дн.")
+        self.assertContains(list_response, "Настроить")
+
+        response = self.client.post(reverse("curator_account_edit", args=[curator.code]), {"user": "", "warning_acknowledgement_reset_days": 21})
+
+        self.assertEqual(response.status_code, 302)
+        curator.refresh_from_db()
+        self.assertEqual(curator.warning_acknowledgement_reset_days, 21)
 
     def test_distribution_table_headers_have_sort_links(self):
         self.user.is_staff = True

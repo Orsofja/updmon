@@ -21,6 +21,18 @@
             </div>
         </div>
     </section>
+    <section class="settings-group">
+        <h2>Отметка «Предупреждён»</h2>
+        <p class="muted">Если клиент не обновился после предупреждения, плашка скрывается на выбранный срок, а затем снова возвращается обычный статус.</p>
+        <div class="field-grid">
+            <div>
+                <label for="{{ form.warning_acknowledgement_reset_days.id_for_label }}">{{ form.warning_acknowledgement_reset_days.label }}</label>
+                {{ form.warning_acknowledgement_reset_days }}
+                {{ form.warning_acknowledgement_reset_days.errors }}
+                <div class="field-help">{{ form.warning_acknowledgement_reset_days.help_text }}</div>
+            </div>
+        </div>
+    </section>
     <div class="actions">
         <button type="submit">Сохранить</button>
         <a class="button secondary" href="{% url 'user_list' %}">Отмена</a>

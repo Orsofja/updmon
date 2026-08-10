@@ -16,7 +16,7 @@ from django.core.paginator import Paginator
 from django.core.exceptions import PermissionDenied, TooManyFilesSent, ValidationError
 from django.db import models, transaction
 from django.db.models import Count, Max, Min
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, QueryDict
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -43,9 +43,9 @@ from .email_preparation import (
 )
 from .email_queue import MailQueueError, queue_confirmed_emails, retry_email
 from .mail_control import get_mail_sending_state, set_mail_sending_mode
-from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, EmailPreparationForm, EmailTemplateDraftForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdateDigestDraftForm, UpdatePackageUploadForm, XmlImportForm
+from .forms import ArchiveDistributionForm, ClientDistributionForm, CuratorAccountForm, CuratorPreferencesForm, EmailPreparationForm, EmailTemplateDraftForm, ExcelImportForm, LinkPlaceholderDistributionForm, OutgoingEmailEditForm, StaffPasswordChangeForm, StaffUserCreationForm, StatusThresholdForm, UpdateDigestDraftForm, UpdatePackageUploadForm, XmlImportForm
 from .importers import import_xml_content
-from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailDeliveryEvent, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateDigestVersion, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, EmailChannel, EmailDeliveryEvent, EmailPreparationBatch, EmailSendAttempt, EmailTemplate, EmailTemplateVersion, IgnoredDistributionNumber, ImportBatch, ImportIssue, MailSendingControl, OutgoingEmail, StatusThreshold, UpdateDigest, UpdateDigestVersion, UpdateEvent, UpdatePackage, UpdatePackageFile, UserActionLog, XmlImport
 from .regularity import REGULARITY_LABELS, calculate_regularity, calculate_regularity_from_dates
 from .status_engine import get_update_status, restore_distribution, status_interval_labels, update_status_from_latest_event
 from .update_packages import PackageValidationError, activate_package, active_email_package, create_attachment_snapshot, create_update_package_from_uploads, package_manifest, revoke_package, sha256_file
@@ -306,7 +306,12 @@ def percent(value: int, total: int) -> str:
 
 
 def is_warning_acknowledged(distribution: ClientDistribution, status) -> bool:
-    return bool(distribution.warning_acknowledged_at and status.color in WARNING_ACK_ALLOWED_COLORS)
+    if not distribution.warning_acknowledged_at or status.color not in WARNING_ACK_ALLOWED_COLORS:
+        return False
+    curator = CuratorAccount.objects.filter(code=distribution.curator_code).first()
+    reset_days = curator.warning_acknowledgement_reset_days if curator else 7
+    reset_days = max(1, min(reset_days or 7, 365))
+    return timezone.now() - distribution.warning_acknowledged_at < timedelta(days=reset_days)
 
 
 def display_status(distribution: ClientDistribution, status) -> dict:
@@ -319,7 +324,7 @@ def display_status(distribution: ClientDistribution, status) -> dict:
             "can_clear_acknowledgement": True,
             "original_color": status.color,
             "original_label": status.label,
-            "title": f"Исходный статус: {status.label}. Отметка действует до следующего XML-импорта.",
+            "title": f"Исходный статус: {status.label}. Отметка действует до свежего XML после заданного срока.",
         }
     return {
         "color": status.color,
@@ -384,7 +389,7 @@ def regularity_cards(color_counts: dict[str, int], total: int, intervals: dict[s
             "title": WARNING_ACK_LABEL,
             "count": color_counts.get("blue", 0),
             "percent": percent(color_counts.get("blue", 0), total),
-            "interval": "до следующего XML-импорта",
+            "interval": "до свежего XML после срока",
             "description": "С клиентом уже связались",
             "href": f"{reverse('distribution_list')}?{add_query(ack='warned', curator=curator_code)}",
         },
@@ -641,6 +646,46 @@ def dashboard(request):
         ],
     }
     return render(request, "updates/dashboard.html", {"dashboard": dashboard_data, "curators": curators})
+
+
+@login_required
+def dashboard_search_suggestions(request):
+    query = request.GET.get("q", "").strip()
+    if len(query) < 2:
+        return JsonResponse({"results": []})
+
+    thresholds = StatusThreshold.current()
+    queryset = (
+        scoped_current_distributions(request.user)
+        .filter(
+            models.Q(client_title__icontains=query)
+            | models.Q(distr_no__icontains=query)
+            | models.Q(raw_distr_no__icontains=query)
+            | models.Q(contact_name__icontains=query)
+        )
+        .order_by("client_title", "distr_no", "id")[:8]
+    )
+    results = []
+    for distribution in queryset:
+        title = distribution.client_title or "Без названия"
+        status = get_update_status(distribution, thresholds=thresholds)
+        status_display = display_status(distribution, status)
+        detail_parts = []
+        if distribution.distr_no:
+            detail_parts.append(f"Distr no. {distribution.distr_no}")
+        if distribution.contact_name:
+            detail_parts.append(distribution.contact_name)
+        results.append(
+            {
+                "label": title,
+                "detail": " · ".join(detail_parts),
+                "query": title,
+                "status_label": status_display["label"],
+                "status_color": status_display["color"],
+                "url": reverse("distribution_detail", args=[distribution.pk]),
+            }
+        )
+    return JsonResponse({"results": results})
 
 
 @login_required
@@ -1984,6 +2029,8 @@ def communication_queue_summary(queryset):
         "enabled_until": mail_state.enabled_until,
         "control_reason": mail_state.reason,
         "control_is_expired": mail_state.is_expired,
+        "recipient_policy": mail_state.recipient_policy,
+        "recipient_policy_label": MailSendingControl.RecipientPolicy(mail_state.recipient_policy).label,
         "next_step_label": next_step_label,
         "next_step_detail": next_step_detail,
     }
@@ -2074,12 +2121,16 @@ def communication_sending_mode(request):
         except (TypeError, ValueError):
             minutes = 10
         minutes = max(1, min(minutes, 120))
+        recipient_policy = request.POST.get("recipient_policy", MailSendingControl.RecipientPolicy.TEST_ONLY)
+        if recipient_policy not in MailSendingControl.RecipientPolicy.values:
+            recipient_policy = MailSendingControl.RecipientPolicy.TEST_ONLY
         control = set_mail_sending_mode(
             actor=request.user,
             sending_enabled=True,
             emergency_stop=False,
             minutes=minutes,
             reason=reason or f"Временное разрешение на {minutes} мин.",
+            recipient_policy=recipient_policy,
         )
         log_user_action(
             actor=request.user,
@@ -2090,6 +2141,7 @@ def communication_sending_mode(request):
                 "emergency_stop": False,
                 "minutes": minutes,
                 "enabled_until": control.enabled_until.isoformat() if control.enabled_until else "",
+                "recipient_policy": control.recipient_policy,
             },
         )
         messages.success(request, f"Отправка разрешена на {minutes} мин. После окончания окна обработка снова остановится.")
@@ -2723,7 +2775,7 @@ def acknowledge_distribution_warning(request, pk):
         description=f"Исходный статус: {status.label}",
         metadata={"status_color": status.color, "status_label": status.label},
     )
-    messages.success(request, "Клиент отмечен как предупреждённый до следующего XML-импорта.")
+    messages.success(request, "Клиент отмечен как предупреждённый до свежего XML после заданного срока.")
     return redirect(safe_next_url(request, fallback_kwargs={"pk": distribution.pk}))
 
 
@@ -3150,6 +3202,29 @@ def curator_account_edit(request, code):
         messages.success(request, f"Куратор {curator_account.display_name} привязан к выбранной учётке.")
         return redirect("user_list")
     return render(request, "updates/curator_account_form.html", {"form": form, "curator_account": curator_account})
+
+
+@login_required
+def curator_preferences(request):
+    curator_account = CuratorAccount.objects.filter(user=request.user).first()
+    if curator_account is None:
+        raise PermissionDenied
+    form = CuratorPreferencesForm(request.POST or None, instance=curator_account)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        log_user_action(
+            actor=request.user,
+            action_type=UserActionLog.ActionType.SETTINGS_CHANGED,
+            title="Изменены настройки куратора",
+            description="Изменен срок автоматического снятия отметки «Предупреждён».",
+            metadata={
+                "curator_code": curator_account.code,
+                "warning_acknowledgement_reset_days": curator_account.warning_acknowledgement_reset_days,
+            },
+        )
+        messages.success(request, "Настройки сохранены.")
+        return redirect("curator_preferences")
+    return render(request, "updates/curator_preferences.html", {"form": form, "curator_account": curator_account})
 
 
 @login_required

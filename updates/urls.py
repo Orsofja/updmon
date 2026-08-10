@@ -6,6 +6,7 @@ from .webhooks import brevo_transactional_webhook
 urlpatterns = [
     path("webhooks/brevo/transactional/", brevo_transactional_webhook, name="brevo_transactional_webhook"),
     path("", views.dashboard, name="dashboard"),
+    path("dashboard/search-suggestions/", views.dashboard_search_suggestions, name="dashboard_search_suggestions"),
     path("distributions/", views.distribution_list, name="distribution_list"),
     path("distributions/new/", views.distribution_create, name="distribution_create"),
     path("distributions/export.xlsx", views.export_distributions, name="export_distributions"),
@@ -60,6 +61,7 @@ urlpatterns = [
     path("settings/users/", views.user_list, name="user_list"),
     path("settings/users/new/", views.user_create, name="user_create"),
     path("settings/users/<int:pk>/password/", views.user_password_change, name="user_password_change"),
+    path("settings/my-curator/", views.curator_preferences, name="curator_preferences"),
     path("settings/curators/<str:code>/", views.curator_account_edit, name="curator_account_edit"),
     path("analytics/", views.analytics, name="analytics"),
 ]

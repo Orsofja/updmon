@@ -2291,9 +2291,79 @@ class CommunicationQueueTests(CommunicationPreparationTests):
         self.assertEqual(state.source, "database")
         self.assertTrue(state.sending_enabled)
         self.assertFalse(state.emergency_stop)
+        self.assertEqual(state.recipient_policy, MailSendingControl.RecipientPolicy.TEST_ONLY)
         self.assertIsNotNone(state.enabled_until)
         self.assertTrue(MailSendingControl.objects.filter(pk=1, reason="Controlled acceptance", updated_by=self.admin_user).exists())
         self.assertTrue(UserActionLog.objects.filter(action_type=UserActionLog.ActionType.EMAIL_SENDING_CONTROL, title="Отправка временно включена").exists())
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=False,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=True,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["allowed@example.com"],
+        SMTP_HOST="smtp.example.test",
+    )
+    def test_real_recipient_mode_allows_confirmed_email_outside_smtp_allowlist(self):
+        email = self.make_confirmed(recipient_email="real.client@example.com")
+        set_mail_sending_mode(
+            actor=self.admin_user,
+            sending_enabled=True,
+            emergency_stop=False,
+            minutes=10,
+            reason="approved real send",
+            recipient_policy=MailSendingControl.RecipientPolicy.REAL_RECIPIENTS,
+        )
+
+        queued = queue_confirmed_emails([email.pk], actor=self.admin_user)
+
+        email.refresh_from_db()
+        self.assertEqual(queued, 1)
+        self.assertEqual(email.status, OutgoingEmail.Status.QUEUED)
+
+    @override_settings(
+        EMAIL_SENDING_ENABLED=False,
+        EMAIL_BACKEND_MODE="smtp",
+        MAIL_EMERGENCY_STOP=True,
+        EMAIL_SMTP_RECIPIENT_ALLOWLIST=["allowed@example.com"],
+        SMTP_HOST="smtp.example.test",
+    )
+    def test_test_only_mode_keeps_smtp_allowlist_enforced(self):
+        email = self.make_confirmed(recipient_email="real.client@example.com")
+        set_mail_sending_mode(
+            actor=self.admin_user,
+            sending_enabled=True,
+            emergency_stop=False,
+            minutes=10,
+            reason="test only",
+            recipient_policy=MailSendingControl.RecipientPolicy.TEST_ONLY,
+        )
+
+        with self.assertRaises(MailQueueError):
+            queue_confirmed_emails([email.pk], actor=self.admin_user)
+
+        email.refresh_from_db()
+        self.assertEqual(email.status, OutgoingEmail.Status.CONFIRMED)
+
+    @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=True)
+    def test_staff_can_select_real_recipient_policy_without_logging_addresses(self):
+        self.client.login(username="admin", password="password")
+
+        response = self.client.post(
+            reverse("communication_sending_mode"),
+            {
+                "action": "enable",
+                "minutes": "10",
+                "recipient_policy": MailSendingControl.RecipientPolicy.REAL_RECIPIENTS,
+                "reason": "approved customer batch",
+            },
+        )
+
+        self.assertRedirects(response, reverse("communication_sending_dashboard"))
+        state = get_mail_sending_state()
+        self.assertEqual(state.recipient_policy, MailSendingControl.RecipientPolicy.REAL_RECIPIENTS)
+        log = UserActionLog.objects.get(action_type=UserActionLog.ActionType.EMAIL_SENDING_CONTROL)
+        self.assertEqual(log.metadata["recipient_policy"], MailSendingControl.RecipientPolicy.REAL_RECIPIENTS)
+        self.assertNotIn("@", str(log.metadata))
 
     @override_settings(EMAIL_SENDING_ENABLED=False, EMAIL_BACKEND_MODE="locmem", MAIL_EMERGENCY_STOP=True)
     def test_non_staff_cannot_change_sending_mode(self):

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 
@@ -177,6 +178,11 @@ class CuratorAccount(TimeStampedModel):
     work_phone = models.CharField("рабочий телефон", max_length=64, blank=True)
     position = models.CharField("должность", max_length=128, blank=True)
     email_signature = models.TextField("подпись для писем", blank=True)
+    warning_acknowledgement_reset_days = models.PositiveSmallIntegerField(
+        "снимать отметку Предупреждён через дней",
+        default=7,
+        validators=[MinValueValidator(1), MaxValueValidator(365)],
+    )
 
     class Meta:
         verbose_name = "учетка куратора"
@@ -286,8 +292,13 @@ class UserActionLog(TimeStampedModel):
 
 
 class MailSendingControl(TimeStampedModel):
+    class RecipientPolicy(models.TextChoices):
+        TEST_ONLY = "test_only", "Test allowlist only"
+        REAL_RECIPIENTS = "real_recipients", "Approved real recipients"
+
     sending_enabled = models.BooleanField("отправка разрешена", default=False)
     emergency_stop = models.BooleanField("аварийная остановка", default=True)
+    recipient_policy = models.CharField("режим получателей", max_length=32, choices=RecipientPolicy.choices, default=RecipientPolicy.TEST_ONLY)
     enabled_until = models.DateTimeField("разрешено до", null=True, blank=True)
     reason = models.CharField("причина", max_length=255, blank=True)
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, related_name="mail_sending_controls", on_delete=models.SET_NULL)

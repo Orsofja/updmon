@@ -40,6 +40,7 @@
                         <td>
                             {% if item.metadata.sending_enabled %}отправка разрешена{% else %}отправка остановлена{% endif %}
                             {% if item.metadata.minutes %} · {{ item.metadata.minutes }} мин.{% endif %}
+                            {% if item.metadata.recipient_policy == "real_recipients" %} · реальные адресаты{% elif item.metadata.recipient_policy == "test_only" %} · только allowlist{% endif %}
                         </td>
                     </tr>
                 {% empty %}

@@ -28,6 +28,7 @@
         <div class="sending-switches">
             <span class="badge {% if queue_summary.sending_enabled %}badge-green{% else %}badge-muted{% endif %}">Отправка {% if queue_summary.sending_enabled %}включена{% else %}выключена{% endif %}</span>
             <span class="badge {% if queue_summary.emergency_stop %}badge-red{% else %}badge-green{% endif %}">Аварийная остановка {% if queue_summary.emergency_stop %}включена{% else %}снята{% endif %}</span>
+            <span class="badge {% if queue_summary.recipient_policy == 'real_recipients' %}badge-green{% else %}badge-muted{% endif %}">Получатели: {% if queue_summary.recipient_policy == 'real_recipients' %}реальные адресаты{% else %}только allowlist{% endif %}</span>
             <span class="badge badge-muted">{{ queue_summary.backend_mode }}</span>
         </div>
     </section>
@@ -56,6 +57,13 @@
                             <option value="10">10 минут</option>
                             <option value="30">30 минут</option>
                             <option value="60">60 минут</option>
+                        </select>
+                    </label>
+                    <label>
+                        <span class="label-text">Получатели</span>
+                        <select name="recipient_policy">
+                            <option value="test_only">Только SMTP allowlist</option>
+                            <option value="real_recipients">Подтвержденные реальные адресаты</option>
                         </select>
                     </label>
                     <label class="sending-mode-reason">

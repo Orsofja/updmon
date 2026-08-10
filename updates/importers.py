@@ -6,10 +6,12 @@ from pathlib import Path
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, IgnoredDistributionNumber, ImportBatch, ImportIssue, UpdateEvent, XmlImport
+from .models import BankSnapshot, ClientDistribution, ClientPresenceHistory, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, StatusThreshold, UpdateEvent, XmlImport
+from .status_engine import get_update_status
 from .xml_parser import ParsedXml, XmlParseError, parse_xml_bytes
 
 STALE_UNMATCHED_XML_DAYS = 183
+DEFAULT_WARNING_ACK_RESET_DAYS = 7
 
 
 def import_xml_content(content: bytes, filename: str, batch: ImportBatch | None = None, uploaded_by=None) -> XmlImport:
@@ -115,12 +117,33 @@ def import_xml_content(content: bytes, filename: str, batch: ImportBatch | None 
 
     _finish_batch(batch, owns_batch, success=1 if errors == 0 else 0, warnings=warnings, errors=errors)
     if errors == 0:
-        reset_warning_acknowledgements()
+        reset_warning_acknowledgement_for_distribution(distribution)
     return xml_import
 
 
-def reset_warning_acknowledgements() -> int:
-    return ClientDistribution.objects.filter(warning_acknowledged_at__isnull=False).update(
+def curator_warning_acknowledgement_reset_days(distribution: ClientDistribution) -> int:
+    curator = CuratorAccount.objects.filter(code=distribution.curator_code).first()
+    if curator is None:
+        return DEFAULT_WARNING_ACK_RESET_DAYS
+    return max(1, min(curator.warning_acknowledgement_reset_days or DEFAULT_WARNING_ACK_RESET_DAYS, 365))
+
+
+def should_reset_warning_acknowledgement(distribution: ClientDistribution, *, now=None, thresholds=None) -> bool:
+    if distribution is None or distribution.warning_acknowledged_at is None:
+        return False
+    now = now or timezone.now()
+    thresholds = thresholds or StatusThreshold.current()
+    status = get_update_status(distribution, today=timezone.localdate(now), thresholds=thresholds)
+    if status.color == "green":
+        return True
+    reset_after = timedelta(days=curator_warning_acknowledgement_reset_days(distribution))
+    return now - distribution.warning_acknowledged_at >= reset_after
+
+
+def reset_warning_acknowledgement_for_distribution(distribution: ClientDistribution | None) -> int:
+    if not should_reset_warning_acknowledgement(distribution):
+        return 0
+    return ClientDistribution.objects.filter(pk=distribution.pk, warning_acknowledged_at__isnull=False).update(
         warning_acknowledged_at=None,
         warning_acknowledged_by=None,
         warning_acknowledged_from_status="",

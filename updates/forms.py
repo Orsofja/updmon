@@ -165,7 +165,7 @@ class StaffPasswordChangeForm(SetPasswordForm):
 class CuratorAccountForm(forms.ModelForm):
     class Meta:
         model = CuratorAccount
-        fields = ("user", "work_email", "work_phone", "position", "email_signature")
+        fields = ("user", "work_email", "work_phone", "position", "email_signature", "warning_acknowledgement_reset_days")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -179,6 +179,26 @@ class CuratorAccountForm(forms.ModelForm):
         self.fields["position"].label = "Должность"
         self.fields["email_signature"].label = "Подпись для писем"
         self.fields["email_signature"].widget.attrs["rows"] = 4
+        self.fields["warning_acknowledgement_reset_days"].label = "Снимать «Предупреждён» через дней"
+        self.fields["warning_acknowledgement_reset_days"].help_text = "После свежего XML по этому клиенту отметка снимается только если прошло не меньше этого срока. По умолчанию 7 дней."
+        self.fields["warning_acknowledgement_reset_days"].required = False
+
+    def clean_warning_acknowledgement_reset_days(self):
+        value = self.cleaned_data.get("warning_acknowledgement_reset_days")
+        if value in (None, ""):
+            return self.instance.warning_acknowledgement_reset_days or 7
+        return value
+
+
+class CuratorPreferencesForm(forms.ModelForm):
+    class Meta:
+        model = CuratorAccount
+        fields = ("warning_acknowledgement_reset_days",)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["warning_acknowledgement_reset_days"].label = "Снимать «Предупреждён» через дней"
+        self.fields["warning_acknowledgement_reset_days"].help_text = "Настройка действует только для ваших клиентов. После свежего XML отметка снимается не сразу, а после указанного срока."
 
 
 class EmailPreparationForm(forms.Form):

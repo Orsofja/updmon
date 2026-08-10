@@ -14,7 +14,7 @@
 
 <section class="panel" style="margin-bottom: var(--space-5);">
     <h2 style="margin-top:0;">Кураторы</h2>
-    <p class="muted">Коды из Excel остаются прежними, здесь задаётся учётка сотрудника для каждого куратора.</p>
+    <p class="muted">Коды из Excel остаются прежними, здесь задаётся учётка сотрудника и срок действия отметки «Предупреждён» для каждого куратора.</p>
     <div class="table-shell">
         <table>
             <thead>
@@ -22,6 +22,7 @@
                     <th>Код</th>
                     <th>Куратор</th>
                     <th>Учётка</th>
+                    <th>Сброс «Предупреждён»</th>
                     <th>Действие</th>
                 </tr>
             </thead>
@@ -31,7 +32,8 @@
                         <td class="nowrap">{{ curator.code }}</td>
                         <td>{{ curator.display_name }}</td>
                         <td>{% if curator.user %}{{ curator.user.username }}{% else %}<span class="muted">Не назначена</span>{% endif %}</td>
-                        <td class="nowrap"><a class="button secondary compact" href="{% url 'curator_account_edit' curator.code %}">Назначить учётку</a></td>
+                        <td class="nowrap">{{ curator.warning_acknowledgement_reset_days }} дн.</td>
+                        <td class="nowrap"><a class="button secondary compact" href="{% url 'curator_account_edit' curator.code %}">Настроить</a></td>
                     </tr>
                 {% endfor %}
             </tbody>

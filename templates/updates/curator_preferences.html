@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block title %}Мои настройки{% endblock %}
+{% block page_title %}Мои настройки{% endblock %}
+
+{% block content %}
+<h1>Мои настройки</h1>
+<p class="page-subtitle">Куратор: <strong>{{ curator_account.display_name }}</strong>. Эти правила применяются только к вашим клиентам.</p>
+
+<form method="post" class="panel settings-form">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <section class="settings-group">
+        <h2>Отметка «Предупреждён»</h2>
+        <p class="muted">Если клиент прислал свежий XML и снова стал актуальным, отметка снимается не сразу, а после выбранного срока.</p>
+        <div class="field-grid">
+            <div>
+                <label for="{{ form.warning_acknowledgement_reset_days.id_for_label }}">{{ form.warning_acknowledgement_reset_days.label }}</label>
+                {{ form.warning_acknowledgement_reset_days }}
+                {{ form.warning_acknowledgement_reset_days.errors }}
+                <div class="field-help">{{ form.warning_acknowledgement_reset_days.help_text }}</div>
+            </div>
+        </div>
+    </section>
+    <div class="actions">
+        <button type="submit">Сохранить</button>
+        <a class="button secondary" href="{% url 'dashboard' %}">Отмена</a>
+    </div>
+</form>
+{% endblock %}

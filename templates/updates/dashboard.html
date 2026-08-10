@@ -18,6 +18,19 @@
     {% endfor %}
 </section>
 
+<section class="panel dashboard-search-panel" aria-label="Быстрый поиск клиента или дистрибутива">
+    <form method="get" action="{% url 'distribution_list' %}" class="dashboard-search-form" data-dashboard-search-form>
+        <label>
+            <span class="label-text">Поиск клиента или дистрибутива</span>
+            <span class="dashboard-search-box">
+                <input type="search" name="q" autocomplete="off" placeholder="Название клиента, Distr no. или контакт" data-dashboard-search-input aria-label="Поиск клиента или дистрибутива">
+                <span class="dashboard-search-suggestions" data-dashboard-search-suggestions hidden></span>
+            </span>
+        </label>
+        <button type="submit" class="button primary">Найти</button>
+    </form>
+</section>
+
 <section class="panel" style="margin-bottom: var(--space-5);">
     <div class="grid">
         <div>
@@ -260,4 +273,69 @@
     <a class="button" href="{% url 'xml_import' %}">Импортировать XML</a>
     <a class="button secondary" href="{% url 'review_issues' %}">Открыть проблемные записи</a>
 </section>
+<script>
+(() => {
+    const input = document.querySelector("[data-dashboard-search-input]");
+    const list = document.querySelector("[data-dashboard-search-suggestions]");
+    if (!input || !list) return;
+
+    let timer = null;
+    let controller = null;
+    const endpoint = "{% url 'dashboard_search_suggestions' %}";
+
+    function hideSuggestions() {
+        list.hidden = true;
+        list.innerHTML = "";
+    }
+
+    function renderSuggestions(items) {
+        list.innerHTML = "";
+        if (!items.length) {
+            hideSuggestions();
+            return;
+        }
+        items.forEach((item) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            const statusColor = item.status_color || "gray";
+            button.className = `dashboard-search-suggestion ${statusColor}`;
+            button.innerHTML = `<span class="dashboard-search-suggestion-status"></span><span class="dashboard-search-suggestion-text"><strong></strong><small></small></span>`;
+            button.querySelector(".dashboard-search-suggestion-status").textContent = item.status_label || "Статус";
+            button.querySelector("strong").textContent = item.label || "";
+            button.querySelector("small").textContent = item.detail || "";
+            button.addEventListener("click", () => {
+                window.location.href = item.url;
+            });
+            list.appendChild(button);
+        });
+        list.hidden = false;
+    }
+
+    input.addEventListener("input", () => {
+        const query = input.value.trim();
+        clearTimeout(timer);
+        if (controller) controller.abort();
+        if (query.length < 2) {
+            hideSuggestions();
+            return;
+        }
+        timer = setTimeout(() => {
+            controller = new AbortController();
+            fetch(`${endpoint}?q=${encodeURIComponent(query)}`, {
+                headers: {"Accept": "application/json"},
+                signal: controller.signal,
+            })
+                .then((response) => response.ok ? response.json() : {results: []})
+                .then((data) => renderSuggestions(data.results || []))
+                .catch((error) => {
+                    if (error.name !== "AbortError") hideSuggestions();
+                });
+        }, 160);
+    });
+
+    document.addEventListener("click", (event) => {
+        if (!event.target.closest("[data-dashboard-search-form]")) hideSuggestions();
+    });
+})();
+</script>
 {% endblock %}

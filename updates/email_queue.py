@@ -21,7 +21,7 @@ from .action_log import log_user_action
 from .email_delivery import is_email_suppressed
 from .mail_control import get_mail_sending_state
 from .email_preparation import ensure_user_can_access_distribution, snapshot_fingerprint
-from .models import EmailSendAttempt, OutgoingEmail, UserActionLog
+from .models import EmailSendAttempt, MailSendingControl, OutgoingEmail, UserActionLog
 from .update_packages import is_within_mb_limit, sha256_file
 
 
@@ -110,6 +110,9 @@ def _smtp_allowlist() -> set[str]:
 
 
 def _validate_smtp_recipient_allowed(email: OutgoingEmail) -> None:
+    mail_state = get_mail_sending_state()
+    if mail_state.recipient_policy == MailSendingControl.RecipientPolicy.REAL_RECIPIENTS:
+        return
     allowlist = _smtp_allowlist()
     if allowlist and email.recipient_email.lower() not in allowlist:
         raise MailQueueError("Получатель не входит в SMTP allowlist.")

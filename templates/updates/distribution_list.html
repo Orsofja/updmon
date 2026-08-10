@@ -120,7 +120,7 @@
                 <th class="col-client"><a class="sort-link" href="{% sort_url request 'client' %}">Клиент <span class="sort-indicator">{% sort_indicator request 'client' %}</span></a></th>
                 <th class="col-distr"><a class="sort-link" href="{% sort_url request 'distr' %}">Distr no. <span class="sort-indicator">{% sort_indicator request 'distr' %}</span></a></th>
                 <th class="col-short"><a class="sort-link" href="{% sort_url request 'curator' %}"><span class="desktop-th">Куратор</span><span class="mobile-th">Кур.</span> <span class="sort-indicator">{% sort_indicator request 'curator' %}</span></a></th>
-                <th class="col-date"><a class="sort-link" href="{% sort_url request 'last_update' %}"><span class="desktop-th">Последнее обновление</span><span class="mobile-th stacked-th">Последнее<br>обновл.</span> <span class="sort-indicator">{% sort_indicator request 'last_update' %}</span></a></th>
+                <th class="col-date"><a class="sort-link" href="{% sort_url request 'last_update' %}"><span class="desktop-th stacked-th">Последнее<br>обновление</span><span class="mobile-th stacked-th">Последнее<br>обновл.</span> <span class="sort-indicator">{% sort_indicator request 'last_update' %}</span></a></th>
                 <th class="col-wide email-select-head">
                     <div class="email-header-tools">
                         <label class="table-check-all" title="Выбрать e-mail во всей текущей выборке">
@@ -141,8 +141,8 @@
                         </div>
                     </div>
                 </th>
-                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'contact' %}">Контакт <span class="sort-indicator">{% sort_indicator request 'contact' %}</span></a></th>
-                <th class="col-wide"><a class="sort-link" href="{% sort_url request 'phone' %}"><span class="desktop-th">Телефон</span><span class="mobile-th">Тел.</span> <span class="sort-indicator">{% sort_indicator request 'phone' %}</span></a></th>
+                <th class="col-contact"><a class="sort-link" href="{% sort_url request 'contact' %}">Контакт <span class="sort-indicator">{% sort_indicator request 'contact' %}</span></a></th>
+                <th class="col-phone"><a class="sort-link" href="{% sort_url request 'phone' %}"><span class="desktop-th">Телефон</span><span class="mobile-th">Тел.</span> <span class="sort-indicator">{% sort_indicator request 'phone' %}</span></a></th>
                 <th class="col-short"><a class="sort-link" href="{% sort_url request 'days' %}"><span class="desktop-th stacked-th">Дней<br>прошло</span><span class="mobile-th">Дней</span> <span class="sort-indicator">{% sort_indicator request 'days' %}</span></a></th>
                 <th class="col-short"><a class="sort-link" href="{% sort_url request 'docs' %}"><span class="desktop-th">Документов</span><span class="mobile-th">Док.</span> <span class="sort-indicator">{% sort_indicator request 'docs' %}</span></a></th>
                 <th class="col-wide"><a class="sort-link" href="{% sort_url request 'bank' %}"><span class="desktop-th">Состояние ИБ</span><span class="mobile-th">ИБ</span> <span class="sort-indicator">{% sort_indicator request 'bank' %}</span></a></th>
@@ -196,8 +196,8 @@
                             -
                         {% endif %}
                     </td>
-                    <td class="contact-cell">{{ row.distribution.contact_name|default:"-" }}</td>
-                    <td class="contact-cell">{{ row.distribution.phone|default:"-" }}</td>
+                    <td class="contact-cell distribution-contact-cell">{{ row.distribution.contact_name|default:"-" }}</td>
+                    <td class="contact-cell distribution-phone-cell">{{ row.distribution.phone|default:"-" }}</td>
                     <td class="nowrap">{{ row.status.days_without_update|default:"-" }}</td>
                     <td class="nowrap">{{ row.n_cat|default:"-" }}</td>
                     <td class="nowrap">{{ row.bank_status_label }}</td>
