@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 from openpyxl import load_workbook
 
-from updates.models import ClientChangeLog, ClientDistribution, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, UpdateEvent, UserActionLog, XmlImport
+from updates.models import BankSnapshot, ClientChangeLog, ClientDistribution, CuratorAccount, IgnoredDistributionNumber, ImportBatch, ImportIssue, OutgoingEmail, UpdateEvent, UserActionLog, XmlImport
 from updates.tests.test_xml_import import xml_bytes
 
 
@@ -30,9 +30,40 @@ class InterfaceTests(TestCase):
         response = self.client.get(reverse("dashboard"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'data-dashboard-search-input')
+        self.assertContains(response, 'data-client-search-input')
         self.assertContains(response, reverse("dashboard_search_suggestions"))
         self.assertContains(response, reverse("distribution_list"))
+        self.assertContains(response, "dashboard-search-panel-prominent")
+
+    def test_dashboard_curator_pills_filter_summary_counts(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        ClientDistribution.objects.create(distr_no="7101", client_title="Inna Client", curator_code="16", curator_name="Inna")
+        ClientDistribution.objects.create(distr_no="7102", client_title="Tatjana Client", curator_code="10", curator_name="Tatjana")
+
+        all_response = self.client.get(reverse("dashboard"))
+        filtered_response = self.client.get(reverse("dashboard"), {"attention_curator": "16"})
+
+        self.assertEqual(all_response.status_code, 200)
+        self.assertEqual(filtered_response.status_code, 200)
+        self.assertEqual(all_response.context["dashboard"]["total_current"], 2)
+        self.assertEqual(filtered_response.context["dashboard"]["total_current"], 1)
+        self.assertContains(filtered_response, "dashboard-curator-pill is-active")
+        self.assertContains(filtered_response, "curator=16")
+
+    def test_dashboard_ignores_unavailable_curator_filter(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        ClientDistribution.objects.create(distr_no="7101", client_title="Inna Client", curator_code="16", curator_name="Inna")
+        ClientDistribution.objects.create(distr_no="7102", client_title="Tatjana Client", curator_code="10", curator_name="Tatjana")
+
+        response = self.client.get(reverse("dashboard"), {"attention_curator": "999"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["dashboard"]["total_current"], 2)
+        self.assertEqual(response.context["dashboard"]["attention_curator"], "")
 
     def test_dashboard_search_suggestions_require_login(self):
         response = self.client.get(reverse("dashboard_search_suggestions"), {"q": "client"})
@@ -71,6 +102,41 @@ class InterfaceTests(TestCase):
         payload = response.json()
         self.assertEqual(len(payload["results"]), 8)
         self.assertTrue(all("880" in item["detail"] for item in payload["results"]))
+
+    def test_client_search_suggestions_match_contact_phone_and_email(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        distribution = ClientDistribution.objects.create(
+            distr_no="9911",
+            client_title="Gamma Search",
+            contact_name="Elina Contact",
+            phone="+371 29990000",
+            email="client-search@example.com",
+        )
+
+        phone_response = self.client.get(reverse("dashboard_search_suggestions"), {"q": "29990000"})
+        email_response = self.client.get(reverse("dashboard_search_suggestions"), {"q": "client-search"})
+
+        self.assertEqual(phone_response.json()["results"][0]["url"], reverse("distribution_detail", args=[distribution.pk]))
+        self.assertEqual(email_response.json()["results"][0]["url"], reverse("distribution_detail", args=[distribution.pk]))
+
+    def test_client_search_suggestions_can_use_archive_scope(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        current = ClientDistribution.objects.create(distr_no="9920", client_title="Archive Candidate")
+        archived = ClientDistribution.objects.create(
+            distr_no="9921",
+            client_title="Archive Candidate",
+            state=ClientDistribution.RecordState.ARCHIVED,
+        )
+
+        current_response = self.client.get(reverse("dashboard_search_suggestions"), {"q": "Archive"})
+        archive_response = self.client.get(reverse("dashboard_search_suggestions"), {"q": "Archive", "scope": "archive"})
+
+        self.assertEqual([item["url"] for item in current_response.json()["results"]], [reverse("distribution_detail", args=[current.pk])])
+        self.assertEqual([item["url"] for item in archive_response.json()["results"]], [reverse("distribution_detail", args=[archived.pk])])
 
     def test_login_page_uses_standalone_layout(self):
         response = self.client.get(reverse("login"))
@@ -200,7 +266,15 @@ class InterfaceTests(TestCase):
         red = self.create_distribution_with_update_status(distr_no="9031", days=90)
         self.client.post(reverse("acknowledge_distribution_warning", args=[red.pk]))
 
-        upload = SimpleUploadedFile("CONS#7_009031.XML", xml_bytes(distr_no="9031"), content_type="text/xml")
+        today = timezone.localdate()
+        upload = SimpleUploadedFile(
+            "CONS#7_009031.XML",
+            xml_bytes(
+                distr_no="9031",
+                updates=f'<u1 date="{today:%d.%m.%Y}" time="13.37" sysdate="{today:%d.%m.%Y}" docs="14387" kind="I" complect="mono" />',
+            ),
+            content_type="text/xml",
+        )
         response = self.client.post(reverse("xml_import"), {"files": [upload]})
 
         self.assertEqual(response.status_code, 302)
@@ -1402,6 +1476,45 @@ class InterfaceTests(TestCase):
         self.assertContains(detail_response, r"C:\Baltikon\\")
         self.assertContains(detail_response, "Подтвержденный путь установки")
         self.assertContains(detail_response, "manual check")
+
+    def test_distribution_documents_count_uses_latest_update_event(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.login(username="tester", password="password")
+        distribution = ClientDistribution.objects.create(distr_no="2445", client_title="Client")
+        batch = ImportBatch.objects.create(import_type=ImportBatch.ImportType.XML_SINGLE)
+        xml_import = XmlImport.objects.create(
+            batch=batch,
+            distribution=distribution,
+            source_filename="CONS#7_002445.XML",
+            file_distr_no="2445",
+            xml_distr_no="2445",
+            match_status=XmlImport.MatchStatus.MATCHED,
+        )
+        BankSnapshot.objects.create(
+            xml_import=xml_import,
+            distr_no="2445",
+            directory="RLAW398",
+            n_cat=14323,
+            compliance="=HOST",
+            integrity_status=BankSnapshot.IntegrityStatus.OK,
+        )
+        UpdateEvent.objects.create(
+            distr_no="2445",
+            xml_import=xml_import,
+            source_slot="u1",
+            event_date=date(2026, 7, 13),
+            event_time=time(8, 27),
+            docs=14387,
+            kind="I",
+            complect="mono",
+        )
+
+        detail_response = self.client.get(reverse("distribution_detail", args=[distribution.pk]))
+        list_response = self.client.get(reverse("distribution_list"), {"sort": "-docs"})
+
+        self.assertEqual(detail_response.context["bank_documents_count"], 14387)
+        self.assertEqual(list_response.context["page"].object_list[0]["n_cat"], 14387)
 
     def test_distribution_tables_show_only_network_versions(self):
         self.user.is_staff = True

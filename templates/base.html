@@ -258,11 +258,16 @@
         .distribution-filter-panel { display: flex; flex-direction: column; gap: var(--space-4); }
         .search-row { display: grid; grid-template-columns: minmax(280px, 1fr) auto auto; gap: var(--space-3); align-items: center; }
         .dashboard-search-panel { max-width: 780px; margin-bottom: var(--space-5); }
+        .dashboard-search-panel.panel { padding-bottom: var(--space-3); }
+        .dashboard-search-panel-prominent { border: 2px solid #F97316; box-shadow: 0 0 0 7px rgba(249, 115, 22, .16), var(--shadow-sm); }
+        .dashboard-search-panel-prominent .label-text { color: var(--primary); font-weight: 700; }
         .dashboard-search-form { display: grid; grid-template-columns: minmax(260px, 1fr) auto; gap: var(--space-3); align-items: end; }
         .dashboard-search-form label { margin: 0; }
         .dashboard-search-box { position: relative; display: block; }
         .dashboard-search-box input { width: 100%; }
+        .search-row .dashboard-search-box { min-width: 0; }
         .dashboard-search-suggestions { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0; display: grid; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md); background: #fff; box-shadow: var(--shadow-md); }
+        .dashboard-search-suggestions[hidden] { display: none; }
         .dashboard-search-suggestion { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; justify-content: stretch; justify-items: stretch; gap: 10px; width: 100%; padding: 9px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; color: var(--text); cursor: pointer; }
         .dashboard-search-suggestion:hover, .dashboard-search-suggestion:focus { background: var(--blue-soft); outline: none; }
         .dashboard-search-suggestion-status { justify-self: start; min-width: 92px; max-width: 126px; padding: 3px 8px; border-radius: 999px; font-size: 12px; line-height: 1.2; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -275,6 +280,13 @@
         .dashboard-search-suggestion-text { display: grid; gap: 2px; min-width: 0; justify-items: start; }
         .dashboard-search-suggestion strong { color: #0F2F66; font-weight: 700; }
         .dashboard-search-suggestion small { color: var(--muted); }
+        .dashboard-curator-filter { display: grid; gap: var(--space-2); margin-bottom: var(--space-4); }
+        .dashboard-curator-pills { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+        .dashboard-curator-pill { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; background: #fff; color: var(--text); text-decoration: none; }
+        .dashboard-curator-pill strong { min-width: 24px; text-align: center; color: var(--muted); }
+        .dashboard-curator-pill:hover { background: var(--blue-soft); text-decoration: none; }
+        .dashboard-curator-pill.is-active { border-color: var(--primary); background: var(--primary); color: #fff; }
+        .dashboard-curator-pill.is-active strong { color: #fff; }
         .advanced-filters { display: none; border-top: 1px solid var(--border); padding-top: var(--space-4); margin-top: var(--space-4); }
         .advanced-filters.is-open { display: grid; gap: var(--space-4); }
         .filter-group { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
@@ -1045,7 +1057,7 @@
             .status-summary-pill { min-height: 60px; padding: 8px 10px; }
             .status-summary-pill strong { font-size: 20px; }
             .search-row { grid-template-columns: 1fr 1fr; }
-            .search-row input { grid-column: 1 / -1; }
+            .search-row .dashboard-search-box { grid-column: 1 / -1; }
             .search-row button { min-height: 42px; }
             .view-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
             .view-tab { flex: 0 0 auto; white-space: nowrap; }
@@ -1369,6 +1381,72 @@
                 });
             });
             updatePageSelection();
+        });
+
+        document.querySelectorAll("[data-client-search-form]").forEach((form) => {
+            const input = form.querySelector("[data-client-search-input]");
+            const list = form.querySelector("[data-client-search-suggestions]");
+            const endpoint = form.dataset.clientSearchEndpoint;
+            const scope = form.dataset.clientSearchScope || "";
+            if (!input || !list || !endpoint) return;
+
+            let timer = null;
+            let controller = null;
+            const hideSuggestions = () => {
+                list.hidden = true;
+                list.innerHTML = "";
+            };
+            const renderSuggestions = (items) => {
+                list.innerHTML = "";
+                if (!items.length) {
+                    hideSuggestions();
+                    return;
+                }
+                items.forEach((item) => {
+                    const button = document.createElement("button");
+                    button.type = "button";
+                    const statusColor = item.status_color || "gray";
+                    button.className = `dashboard-search-suggestion ${statusColor}`;
+                    button.innerHTML = `<span class="dashboard-search-suggestion-status"></span><span class="dashboard-search-suggestion-text"><strong></strong><small></small></span>`;
+                    button.querySelector(".dashboard-search-suggestion-status").textContent = item.status_label || "Статус";
+                    button.querySelector("strong").textContent = item.label || "";
+                    button.querySelector("small").textContent = item.detail || "";
+                    button.addEventListener("click", () => {
+                        window.location.href = item.url;
+                    });
+                    list.appendChild(button);
+                });
+                list.hidden = false;
+            };
+            input.addEventListener("input", () => {
+                const query = input.value.trim();
+                clearTimeout(timer);
+                if (controller) controller.abort();
+                if (query.length < 2) {
+                    hideSuggestions();
+                    return;
+                }
+                timer = setTimeout(() => {
+                    controller = new AbortController();
+                    const params = new URLSearchParams({ q: query });
+                    if (scope) params.set("scope", scope);
+                    fetch(`${endpoint}?${params.toString()}`, {
+                        headers: { "Accept": "application/json" },
+                        signal: controller.signal,
+                    })
+                        .then((response) => response.ok ? response.json() : { results: [] })
+                        .then((data) => renderSuggestions(data.results || []))
+                        .catch((error) => {
+                            if (error.name !== "AbortError") hideSuggestions();
+                        });
+                }, 160);
+            });
+            input.addEventListener("keydown", (event) => {
+                if (event.key === "Escape") hideSuggestions();
+            });
+            document.addEventListener("click", (event) => {
+                if (!form.contains(event.target)) hideSuggestions();
+            });
         });
 
         const emailPattern = /[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g;

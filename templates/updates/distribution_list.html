@@ -14,11 +14,14 @@
 </div>
 
 <section class="panel filters-panel distribution-filter-panel">
-    <form method="get">
+    <form method="get" data-client-search-form data-client-search-endpoint="{% url 'dashboard_search_suggestions' %}">
         {% if filters.view %}<input type="hidden" name="view" value="{{ filters.view }}">{% endif %}
         {% if filters.sort %}<input type="hidden" name="sort" value="{{ filters.sort }}">{% endif %}
         <div class="search-row">
-            <input type="search" name="q" value="{{ filters.q }}" placeholder="Найти клиента по названию, Distr no., контакту, телефону или e-mail" aria-label="Поиск клиентов">
+            <span class="dashboard-search-box">
+                <input type="search" name="q" value="{{ filters.q }}" autocomplete="off" placeholder="Найти клиента по названию, Distr no., контакту, телефону или e-mail" aria-label="Поиск клиентов" data-client-search-input>
+                <span class="dashboard-search-suggestions" data-client-search-suggestions hidden></span>
+            </span>
             <button type="submit">Найти</button>
             <button class="secondary" type="button" data-filter-toggle aria-expanded="{% if additional_filter_count %}true{% else %}false{% endif %}" aria-controls="advanced-filters">
                 Все фильтры{% if additional_filter_count %} · {{ additional_filter_count }}{% endif %}

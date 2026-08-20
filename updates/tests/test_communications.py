@@ -4318,13 +4318,27 @@ class UpdatePackageTests(TestCase):
             with self.assertRaises(PermissionDenied):
                 create_update_package_from_uploads(uploaded_files=self.upload_set(), package_date=timezone.datetime(2026, 7, 6).date(), actor=staff)
 
-    def test_curator_cannot_download_package_zip_without_permission(self):
-        curator = get_user_model().objects.create_user(username="curator-package", password="password")
-        self.client.force_login(curator)
+    def test_user_without_prepare_email_cannot_download_package_zip(self):
+        user = get_user_model().objects.create_user(username="package-viewer", password="password")
+        self.client.force_login(user)
         with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
             package = self.make_package(activate=True)
             response = self.client.get(reverse("update_package_download_zip", args=[package.pk]))
             self.assertEqual(response.status_code, 403)
+
+    def test_curator_with_prepare_email_can_download_package_zip(self):
+        curator = get_user_model().objects.create_user(username="curator-package", password="password")
+        curator.user_permissions.add(Permission.objects.get(codename="prepare_email"))
+        self.client.force_login(curator)
+        with tempfile.TemporaryDirectory() as temp_dir, override_settings(UPDATE_PACKAGE_STORAGE_DIR=temp_dir):
+            package = self.make_package(activate=True)
+
+            detail = self.client.get(reverse("update_package_detail", args=[package.pk]))
+            response = self.client.get(reverse("update_package_download_zip", args=[package.pk]))
+
+            self.assertContains(detail, "Скачать ZIP")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Content-Type"], "application/zip")
 
     def test_package_detail_ui_hides_active_button_and_override_until_required(self):
         self.client.force_login(self.admin)

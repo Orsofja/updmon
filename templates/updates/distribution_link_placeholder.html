@@ -7,9 +7,14 @@
 <h1>Distr no. {{ distribution.distr_no }}</h1>
 <p class="page-subtitle">Выберите существующего клиента. Эта карточка будет заполнена его данными, а импортированные XML, снимки и события останутся привязаны к этому Distr no.</p>
 
-<form method="get" class="panel filters-panel" style="max-width: 720px;">
+<form method="get" class="panel filters-panel" style="max-width: 720px;" data-client-search-form data-client-search-endpoint="{% url 'dashboard_search_suggestions' %}">
     <div class="filters">
-        <label>Поиск клиента<br><input type="search" name="q" value="{{ q }}" placeholder="Название, Distr no., контакт или e-mail"></label>
+        <label>Поиск клиента<br>
+            <span class="dashboard-search-box">
+                <input type="search" name="q" value="{{ q }}" autocomplete="off" placeholder="Название, Distr no., контакт или e-mail" data-client-search-input>
+                <span class="dashboard-search-suggestions" data-client-search-suggestions hidden></span>
+            </span>
+        </label>
         <div class="actions">
             <button type="submit">Найти</button>
             <a class="button secondary" href="{% url 'link_placeholder_distribution' distribution.pk %}">Сбросить</a>

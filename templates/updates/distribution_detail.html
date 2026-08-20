@@ -89,7 +89,7 @@
         <h2 style="margin-top: 0;">Состояние информационного банка</h2>
         {% if latest_snapshot %}
             <table class="definition-table">
-                <tr><th>Документов</th><td>{{ latest_snapshot.n_cat }}</td></tr>
+                <tr><th>Документов</th><td>{{ bank_documents_count|default:"-" }}</td></tr>
                 <tr><th>Соответствие эталону</th><td>{{ latest_snapshot.compliance }}</td></tr>
                 <tr><th>Состояние ИБ</th><td>{{ bank_status_label }}</td></tr>
                 <tr><th>Нарушения</th><td>{{ latest_snapshot.violations|default:"-" }}</td></tr>

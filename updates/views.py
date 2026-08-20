@@ -143,6 +143,16 @@ def scoped_current_distributions(user):
     return queryset.filter(curator_code=curator_account.code)
 
 
+def scoped_archived_distributions(user):
+    queryset = ClientDistribution.objects.filter(state=ClientDistribution.RecordState.ARCHIVED)
+    if not user.is_authenticated or user.is_staff or user.is_superuser:
+        return queryset
+    curator_account = user_curator_account(user)
+    if curator_account is None:
+        return queryset.none()
+    return queryset.filter(curator_code=curator_account.code)
+
+
 def available_curators_for_user(user, queryset=None) -> list[dict]:
     curator_account = user_curator_account(user)
     if curator_account is not None:
@@ -582,53 +592,92 @@ def dashboard(request):
     scoped_curator = user_curator_account(request.user)
     scoped_curator_code = scoped_curator.code if scoped_curator else ""
     rows = build_distribution_rows(distributions_qs, params={}, apply_view=False)
-    distributions = [row["distribution"] for row in rows]
-    total = len(rows)
+    curators = available_curators_for_user(request.user, distributions_qs)
+    available_curator_codes = {item["curator_code"] for item in curators}
+    requested_curator_code = request.GET.get("attention_curator", "")
+    if scoped_curator_code:
+        selected_curator_code = scoped_curator_code
+    elif requested_curator_code in available_curator_codes:
+        selected_curator_code = requested_curator_code
+    else:
+        selected_curator_code = ""
+    selected_rows = [
+        row for row in rows if not selected_curator_code or row["distribution"].curator_code == selected_curator_code
+    ]
+    selected_distributions_qs = distributions_qs
+    if selected_curator_code:
+        selected_distributions_qs = selected_distributions_qs.filter(curator_code=selected_curator_code)
+    total = len(selected_rows)
     color_counts = {"blue": 0, "green": 0, "yellow": 0, "orange": 0, "red": 0, "gray": 0}
-    for row in rows:
+    for row in selected_rows:
         distribution = row["distribution"]
         status = row["status"]
         color_counts[status.color] += 1
         if is_warning_acknowledged(distribution, status):
             color_counts["blue"] += 1
 
-    rows_without_distr_no = distributions_qs.filter(distr_no="", raw_distr_no="").count()
-    rows_with_invalid_distr_no = distributions_qs.filter(distr_no="").exclude(raw_distr_no="").count()
+    rows_without_distr_no = selected_distributions_qs.filter(distr_no="", raw_distr_no="").count()
+    rows_with_invalid_distr_no = selected_distributions_qs.filter(distr_no="").exclude(raw_distr_no="").count()
     duplicate_distr_no = len(
         list(
-            distributions_qs.exclude(distr_no="")
+            selected_distributions_qs.exclude(distr_no="")
             .values("distr_no")
             .annotate(count=Count("id"))
             .filter(count__gt=1)
             .values_list("distr_no", flat=True)
         )
     )
-    suspicious_distr_no = sum(1 for distribution in distributions_qs.exclude(distr_no="").filter(distr_no__regex=r"^\d{8,}$") if suspicious_distr_no_splits(distribution.distr_no))
-    unknown_curators = distributions_qs.exclude(curator_code="").exclude(curator_code__in=KNOWN_CURATOR_CODES).count()
-    without_xml = sum(1 for row in rows if row["distribution"].distr_no and not row["has_xml"])
-    bank_errors = BankSnapshot.objects.filter(integrity_status=BankSnapshot.IntegrityStatus.WARNING).count()
-    xml_without_client = distributions_qs.filter(is_placeholder=True).count()
-    curators = available_curators_for_user(request.user, distributions_qs)
-    attention_curator = scoped_curator_code or request.GET.get("attention_curator", "")
-    attention_query = add_query(view="attention", curator=attention_curator)
+    suspicious_distr_no = sum(
+        1
+        for distribution in selected_distributions_qs.exclude(distr_no="").filter(distr_no__regex=r"^\d{8,}$")
+        if suspicious_distr_no_splits(distribution.distr_no)
+    )
+    unknown_curators = selected_distributions_qs.exclude(curator_code="").exclude(curator_code__in=KNOWN_CURATOR_CODES).count()
+    without_xml = sum(1 for row in selected_rows if row["distribution"].distr_no and not row["has_xml"])
+    bank_errors = sum(1 for row in selected_rows if row["bank_status"] == BankSnapshot.IntegrityStatus.WARNING)
+    xml_without_client = selected_distributions_qs.filter(is_placeholder=True).count()
+    attention_query = add_query(view="attention", curator=selected_curator_code)
     attention_sort = request.GET.get("attention_sort", "")
     irregular_sort = request.GET.get("irregular_sort", "")
-    attention_queue = sort_attention_rows(build_attention_queue_from_rows(rows, curator_code=attention_curator), attention_sort)
-    irregular_rows = sort_irregular_rows(build_irregular_rows_from_rows(rows), irregular_sort)
+    attention_queue = sort_attention_rows(build_attention_queue_from_rows(selected_rows), attention_sort)
+    irregular_rows = sort_irregular_rows(build_irregular_rows_from_rows(selected_rows), irregular_sort)
+    curator_filter_options = []
+    if not scoped_curator_code:
+        curator_filter_options.append(
+            {
+                "code": "",
+                "label": "Все",
+                "count": len(rows),
+                "active": selected_curator_code == "",
+                "href": reverse("dashboard"),
+            }
+        )
+    for curator in curators:
+        code = curator["curator_code"]
+        curator_filter_options.append(
+            {
+                "code": code,
+                "label": curator["curator_name"] or code,
+                "count": sum(1 for row in rows if row["distribution"].curator_code == code),
+                "active": selected_curator_code == code,
+                "href": f"{reverse('dashboard')}?{add_query(attention_curator=code)}",
+            }
+        )
 
     dashboard_data = {
         "total_current": total,
         "updated_at": now,
         "last_excel_import": ImportBatch.objects.filter(import_type__in=[ImportBatch.ImportType.EXCEL_FULL, ImportBatch.ImportType.EXCEL_PARTIAL]).order_by("-started_at").first(),
         "last_xml_import": ImportBatch.objects.filter(import_type__in=[ImportBatch.ImportType.XML_SINGLE, ImportBatch.ImportType.XML_MULTIPLE, ImportBatch.ImportType.XML_FOLDER]).order_by("-started_at").first(),
-        "regularity_cards": regularity_cards(color_counts, total, status_interval_labels(thresholds), curator_code=scoped_curator_code),
+        "regularity_cards": regularity_cards(color_counts, total, status_interval_labels(thresholds), curator_code=selected_curator_code),
         "attention_queue": attention_queue,
-        "attention_curator": attention_curator,
+        "attention_curator": selected_curator_code,
+        "curator_filter_options": curator_filter_options,
         "attention_sort": attention_sort,
         "attention_table_url": f"{reverse('distribution_list')}?{attention_query}",
         "irregular_rows": irregular_rows,
         "irregular_sort": irregular_sort,
-        "irregular_table_url": f"{reverse('distribution_list')}?{add_query(view='irregular', curator=scoped_curator_code)}",
+        "irregular_table_url": f"{reverse('distribution_list')}?{add_query(view='irregular', curator=selected_curator_code)}",
         "regularity_settings": {
             "analysis_days": thresholds.regularity_analysis_days,
             "allowed_gap_days": thresholds.effective_regularity_allowed_gap_days,
@@ -655,13 +704,17 @@ def dashboard_search_suggestions(request):
         return JsonResponse({"results": []})
 
     thresholds = StatusThreshold.current()
+    scope = request.GET.get("scope", "current")
+    source_queryset = scoped_archived_distributions(request.user) if scope == "archive" else scoped_current_distributions(request.user)
     queryset = (
-        scoped_current_distributions(request.user)
+        source_queryset
         .filter(
             models.Q(client_title__icontains=query)
             | models.Q(distr_no__icontains=query)
             | models.Q(raw_distr_no__icontains=query)
             | models.Q(contact_name__icontains=query)
+            | models.Q(phone__icontains=query)
+            | models.Q(email__icontains=query)
         )
         .order_by("client_title", "distr_no", "id")[:8]
     )
@@ -2289,7 +2342,7 @@ def user_can_manage_packages(user) -> bool:
 
 
 def user_can_download_packages(user) -> bool:
-    return user.is_superuser or user.has_perm("updates.download_update_package")
+    return user.is_superuser or user.has_perm("updates.download_update_package") or can_prepare_emails(user)
 
 
 @login_required
@@ -2503,6 +2556,7 @@ def build_distribution_rows(queryset, request=None, params=None, *, apply_view=T
         status = update_status_from_latest_event(latest_events.get(distribution.distr_no), today=today, thresholds=thresholds)
         status_display = display_status(distribution, status)
         regularity = calculate_regularity_from_dates(update_dates.get(distribution.distr_no, []), thresholds=thresholds)
+        latest_event = latest_events.get(distribution.distr_no)
         latest_snapshot = latest_snapshots.get(distribution.distr_no)
         latest_xml = latest_xml_imports.get(distribution.distr_no)
         has_xml = latest_xml is not None
@@ -2519,7 +2573,7 @@ def build_distribution_rows(queryset, request=None, params=None, *, apply_view=T
             "bank_status_label": BANK_STATUS_LABELS.get(bank_status, bank_status),
             "last_kind_label": KIND_LABELS.get(status.last_kind, status.last_kind),
             "regularity": regularity,
-            "n_cat": latest_snapshot.n_cat if latest_snapshot else None,
+            "n_cat": latest_event.docs if latest_event else (latest_snapshot.n_cat if latest_snapshot else None),
             "has_valid_email": bool(parse_email_addresses(distribution.email)["valid"]),
         }
 
@@ -2713,6 +2767,7 @@ def distribution_detail(request, pk):
     distribution = get_object_or_404(ClientDistribution, pk=pk)
     events = list(UpdateEvent.objects.filter(distr_no=distribution.distr_no).order_by("-event_date", "-event_time")[:100])
     latest_snapshot = BankSnapshot.objects.filter(distr_no=distribution.distr_no).order_by("-created_at").first()
+    latest_event = events[0] if events else None
     status = get_update_status(distribution)
     context = {
         "distribution": distribution,
@@ -2720,6 +2775,7 @@ def distribution_detail(request, pk):
         "display_status": display_status(distribution, status),
         "regularity": calculate_regularity(distribution),
         "latest_snapshot": latest_snapshot,
+        "bank_documents_count": latest_event.docs if latest_event else (latest_snapshot.n_cat if latest_snapshot else None),
         "snapshots": BankSnapshot.objects.filter(distr_no=distribution.distr_no).order_by("-created_at")[:20],
         "events": events,
         "event_chart": [

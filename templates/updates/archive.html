@@ -7,9 +7,14 @@
 <h1>Архив клиентов</h1>
 <p class="page-subtitle">Архивные записи не участвуют в текущей аналитике, но доступны для поиска и восстановления.</p>
 
-<form method="get" class="panel filters-panel archive-search">
+<form method="get" class="panel filters-panel archive-search" data-client-search-form data-client-search-endpoint="{% url 'dashboard_search_suggestions' %}" data-client-search-scope="archive">
     <div class="filters">
-        <label>Поиск<br><input type="search" name="q" value="{{ q }}" placeholder="Клиент или Distr no."></label>
+        <label>Поиск<br>
+            <span class="dashboard-search-box">
+                <input type="search" name="q" value="{{ q }}" autocomplete="off" placeholder="Клиент или Distr no." data-client-search-input>
+                <span class="dashboard-search-suggestions" data-client-search-suggestions hidden></span>
+            </span>
+        </label>
         <div class="actions">
             <button type="submit">Найти</button>
             <a class="button secondary" href="{% url 'archive' %}">Сбросить</a>
